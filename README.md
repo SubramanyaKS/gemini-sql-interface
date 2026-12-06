@@ -1,87 +1,111 @@
-# Text-to-SQL — Gemini + Streamlit + RDB
+# Text-to-SQL — Gemini + Streamlit + SQLAlchemy
 
-A compact, production-minded Streamlit application that converts natural-language questions into SQL using Google's Gemini API and executes safe, read-mostly queries against a Relational database. The app is designed for experimentation, demos, and as a starting point for integrating LLM-driven SQL generation into internal tools.
+A compact Streamlit application that converts natural-language questions into SQL using Google's Gemini API and executes validated, read-only queries against **PostgreSQL**, **MySQL**, or **SQLite** databases.
 
 ---
 
 ## Key features
 
-- Convert natural language to SQL via Gemini
-- Preview and edit generated SQL before execution
-- Inspect database schema (tables, columns)
-- Execute queries and display results in a table
-- Basic safeguards to block destructive SQL (DELETE, DROP, TRUNCATE, ALTER, etc.)
-- Configurable via Streamlit secrets / environment variables
+- **Natural Language to SQL** via Google Gemini (`google-genai`)
+- **Multi-database support** (PostgreSQL, MySQL, SQLite) using SQLAlchemy's dialect-agnostic Inspector
+- **Rich schema inspection** displaying tables, column types, primary keys, and foreign key relationships
+- **Preview and edit** generated SQL with syntax highlighting before execution
+- **Static read-only SQL guardrails** allowing only single `SELECT` / `WITH` queries and blocking destructive DDL/DML statements (`DELETE`, `DROP`, `UPDATE`, `INSERT`, `ALTER`, `TRUNCATE`, `PRAGMA`, `SELECT ... INTO`, multi-statement queries, etc.)
+- **Result row capping & concise AI summaries** bounded to a safe sample size
+- **Flexible configuration** via `.streamlit/secrets.toml` or environment variables (`.env`)
 
 ---
 
-## Project structure (top-level)
+## Project structure
 
-- app.py — Streamlit application entry point (UI + orchestration)
-- requirements.txt — pinned Python dependencies
-- .streamlit/secrets.toml — local secrets (API keys, DB connection string) — not committed
-- README.md — this document
-
-(If you add modules they typically live alongside app.py or under a src/ package, e.g. db.py, sql_generator.py, utils.py.)
+```text
+text-to-sql/
+├── app.py                      # Streamlit UI and query orchestration
+├── services/
+│   ├── connect.py              # Cached SQLAlchemy engine creation & connection testing
+│   ├── schema.py               # Cross-DB schema inspection & prompt formatting
+│   ├── services.py             # Prompt construction, table relevance matching, summary formatting
+│   ├── sql_validator.py        # Static read-only SQL validator & markdown fence cleaner
+│   └── llm.py                  # Lazy Gemini client with secrets/env fallback & error handling
+├── utils/
+│   ├── config.py               # Supported databases and default limits/model settings
+│   └── constant.py             # UI labels and dynamic status messages
+├── tests/
+│   └── test_phase1.py          # Unit tests for SQL validation, schema inspection, and table matching
+├── .streamlit/secrets.toml     # Local secrets (not committed)
+├── requirements.txt            # Pinned Python dependencies
+└── README.md
+```
 
 ---
 
 ## Architecture overview
 
-1. UI (Streamlit): collect user prompt and show SQL suggestions / results.
-2. LLM layer (Gemini): translate natural language to SQL using a constrained system prompt and schema information.
-3. SQL safety layer: simple static checks to prevent execution of destructive statements.
-4. Database layer (Postgres): execute allowed queries and return results for display.
+1. **UI (`app.py`):** Manages explicit database connection state, displays inspected schema, renders/edits SQL, and displays query results and summaries.
+2. **Database & Schema Layer (`services/connect.py`, `services/schema.py`):** Caches SQLAlchemy engines via `@st.cache_resource` and inspects tables, column types, primary keys, and foreign keys across PostgreSQL, MySQL, and SQLite.
+3. **LLM Layer (`services/llm.py`, `services/services.py`):** Selects relevant tables (including foreign-key related tables) and calls Gemini to generate SQL and summarize bounded query result samples.
+4. **SQL Safety Layer (`services/sql_validator.py`):** Lexes and validates queries prior to execution to enforce single-statement, read-only `SELECT`/`WITH` execution.
 
 ---
 
 ## Prerequisites
 
 - Python 3.10+
-- Access to a PostgreSQL database
-- Gemini API key and model name
-- Windows machine (development & run instructions shown below)
+- Access to a PostgreSQL, MySQL, or SQLite database
+- A Google Gemini API key
 
 ---
 
 ## Installation
 
-1. Clone the repository
-```bash
-git clone https://github.com/SubramanyaKS/gemini-sql-interface.git
-cd text-to-sql
-```
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/SubramanyaKS/gemini-sql-interface.git
+   cd text-to-sql
+   ```
 
-2. Create and activate a virtual environment (Windows)
-- PowerShell:
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate
-```
-- CMD:
-```cmd
-python -m venv .venv
-.venv\Scripts\activate.bat
-```
+2. Create and activate a virtual environment:
+   - **PowerShell (Windows):**
+     ```powershell
+     python -m venv .venv
+     .venv\Scripts\Activate
+     ```
+   - **CMD (Windows):**
+     ```cmd
+     python -m venv .venv
+     .venv\Scripts\activate.bat
+     ```
+   - **macOS / Linux:**
+     ```bash
+     python3 -m venv .venv
+     source .venv/bin/activate
+     ```
 
-3. Install dependencies
-```bash
-pip install -r requirements.txt
-```
+3. Install dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
 
 ---
 
 ## Configuration
 
-Create a file at .streamlit/secrets.toml (do NOT commit this file). Example:
+Create `.streamlit/secrets.toml` (do **not** commit this file):
 
 ```toml
 GEMINI_API_KEY = "your-gemini-api-key"
-GEMINI_MODEL = "gemini-pro-model"   # or appropriate model id
-POSTGRES_URL = "postgresql://user:password@host:port/database"
+
+# Optional overrides (defaults shown below)
+GEMINI_MODEL = "gemini-2.0-flash"
+MAXTOKEN = 1024
+TEMPERATURE = 0.2
 ```
 
-The app reads these values via Streamlit's st.secrets. Alternatively set environment variables with equivalent names if preferred.
+Alternatively, you can provide the same keys as environment variables or in a local `.env` file. Database URLs are entered directly in the sidebar when connecting:
+
+- **PostgreSQL:** `postgresql+psycopg2://username:password@host:port/dbname`
+- **MySQL:** `mysql+pymysql://username:password@host:port/dbname`
+- **SQLite:** `sqlite:///path/to/database.db`
 
 ---
 
@@ -91,47 +115,37 @@ The app reads these values via Streamlit's st.secrets. Alternatively set environ
 streamlit run app.py
 ```
 
-Open the URL printed by Streamlit (typically http://localhost:8501).
+Open the URL printed by Streamlit (typically `http://localhost:8501`).
+
+---
+
+## Running tests
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ---
 
 ## Security & operational notes
 
-- Treat .streamlit/secrets.toml and any credentials as sensitive — do not commit them.
-- The project includes basic static blocking of destructive SQL, but you should not rely on this alone in production. Consider:
-  - Running the app against a read-only database role
-  - Implementing parameterized query execution and query timeouts
-  - Adding limits on returned rows and query runtime
-- Monitor and audit logs if user-provided SQL is executed.
-
----
-
-## Development tips
-
-- Add unit tests for SQL generation and safety checks.
-- Keep model prompts and schema extraction logic in separate modules to make testing easier.
-- Use a linter (flake8/ruff) and type checking (mypy) for maintainability.
+- Never commit `.streamlit/secrets.toml`, `.env`, or database credentials.
+- Static SQL validation blocks destructive statements and multi-statement queries, but in production you should also:
+  - Connect using a **read-only database user/role**
+  - Enforce server-side statement timeouts
+  - Monitor and audit executed queries
 
 ---
 
 ## Troubleshooting
 
-- "Cannot connect to Postgres": verify POSTGRES_URL, network access, and DB credentials.
-- "Gemini authentication failed": confirm GEMINI_API_KEY and GEMINI_MODEL in secrets.toml.
-- Slow responses: LLM latency is expected — consider caching schema and previous model outputs.
-
----
-
-## Contributing
-
-1. Fork the repo
-2. Create a feature branch
-3. Add tests and documentation for changes
-4. Open a pull request with a concise description
+- **Database connection fails:** Verify the SQLAlchemy URL format, credentials, network access, and that the required driver (`psycopg2-binary` for PostgreSQL, `PyMySQL` for MySQL) is installed.
+- **Gemini authentication failed:** Confirm `GEMINI_API_KEY` is set in `.streamlit/secrets.toml` or your environment variables.
+- **Query blocked by safety check:** Only single read-only `SELECT` (or `WITH ... SELECT`) queries are allowed.
 
 ---
 
 ## License & acknowledgements
 
-- This repository is provided as-is for demonstration purposes. Add a LICENSE file appropriate for your project.
-- Acknowledgements: Google Gemini API, Streamlit, PostgreSQL.
+- Provided as-is for demonstration and internal tooling. Add a `LICENSE` file appropriate for your project.
+- Acknowledgements: Google Gemini API, Streamlit, SQLAlchemy.
