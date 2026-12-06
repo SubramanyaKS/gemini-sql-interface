@@ -1,21 +1,48 @@
+from datetime import datetime
+import time
+
 import pandas as pd
 import streamlit as st
 from sqlalchemy import text
 
-from services.connect import get_engine, get_placeholder, test_connection
-from services.llm import geminiCall
-from services.schema import extract_schema, generate_schema_prompt
+from services.charts import CHART_TYPES, build_altair_chart, suggest_chart_columns
+from services.connect import (
+    build_db_url,
+    get_default_port,
+    get_engine,
+    get_placeholder,
+    test_connection,
+)
+from services.llm import geminiCall, get_config_value
+from services.schema import (
+    extract_schema,
+    fetch_sample_rows,
+    generate_schema_prompt,
+    schema_to_dataframe,
+)
 from services.services import (
+    build_fix_prompt,
     format_result_for_summary,
+    generate_explain_instruction,
+    generate_fix_instruction,
     generate_instruction,
     get_relevant_tables,
 )
 from services.sql_validator import clean_sql_output, validate_readonly_sql
 from utils import constant as cnt
 from utils.config import (
+    AVAILABLE_GEMINI_MODELS,
+    DEFAULT_GEMINI_MODEL,
     DEFAULT_MAX_ROWS,
+    DEFAULT_TEMPERATURE,
     SUMMARY_SAMPLE_ROWS,
     supported_databases,
+)
+
+st.set_page_config(
+    page_title=cnt.title,
+    page_icon="🗄️",
+    layout="wide",
 )
 
 
@@ -25,57 +52,214 @@ def load_schema(db_url: str) -> dict:
     return extract_schema(engine)
 
 
-st.title(cnt.title)
-st.subheader(cnt.subtitle)
+@st.cache_data(show_spinner=False)
+def load_sample_rows(db_url: str, table_name: str, limit: int = 3):
+    engine = get_engine(db_url)
+    return fetch_sample_rows(engine, table_name, limit=limit)
+
+
+def _reset_query_state() -> None:
+    for key in (
+        "generated_sql",
+        "sql_explanation",
+        "last_result",
+        "last_error",
+        "last_failed_sql",
+    ):
+        st.session_state.pop(key, None)
+
+
+def _add_history_entry(
+    question: str,
+    sql: str,
+    status: str,
+    row_count: int | None = None,
+    duration_ms: float | None = None,
+) -> None:
+    history = st.session_state.setdefault("query_history", [])
+    history.insert(
+        0,
+        {
+            "timestamp": datetime.now().strftime("%H:%M:%S"),
+            "question": question,
+            "sql": sql,
+            "status": status,
+            "row_count": row_count,
+            "duration_ms": duration_ms,
+        },
+    )
+    st.session_state["query_history"] = history[:20]
+
+
+# --- Header ---
+st.title(f"🗄️ {cnt.title}")
 st.caption(cnt.caption)
 
+# --- Sidebar ---
 with st.sidebar:
-    st.title("Database Connection")
-    option = st.selectbox("Select the Database", supported_databases)
-    db_url_input = st.text_input(
-        f"{option} URL",
-        placeholder=get_placeholder(option),
-        type="password",
+    st.header("Database Connection")
+    option = st.selectbox("Database Type", supported_databases)
+    conn_mode = st.radio(
+        "Connection Mode",
+        ["Connection URL", "Connection Fields"],
+        horizontal=True,
     )
+
+    db_url_candidate = ""
+    field_error = None
+    if conn_mode == "Connection URL":
+        db_url_candidate = st.text_input(
+            f"{option} URL",
+            placeholder=get_placeholder(option),
+            type="password",
+        )
+    else:
+        if option == "SQLite":
+            sqlite_path = st.text_input(
+                "SQLite File Path",
+                placeholder="path/to/database.db",
+            )
+            if sqlite_path.strip():
+                try:
+                    db_url_candidate = build_db_url(option, sqlite_path=sqlite_path)
+                except ValueError as exc:
+                    field_error = str(exc)
+        else:
+            c_host, c_port = st.columns([3, 1])
+            with c_host:
+                host = st.text_input("Host", placeholder="localhost")
+            with c_port:
+                port = st.number_input(
+                    "Port",
+                    min_value=1,
+                    max_value=65535,
+                    value=get_default_port(option),
+                    step=1,
+                )
+            username = st.text_input("Username")
+            password = st.text_input("Password", type="password")
+            database = st.text_input("Database Name")
+            if host.strip() and database.strip():
+                try:
+                    db_url_candidate = build_db_url(
+                        option,
+                        host=host,
+                        port=int(port),
+                        username=username,
+                        password=password,
+                        database=database,
+                    )
+                except ValueError as exc:
+                    field_error = str(exc)
 
     col_connect, col_disconnect = st.columns(2)
     with col_connect:
-        connect_btn = st.button("Connect", use_container_width=True)
+        connect_btn = st.button("Connect", type="primary", use_container_width=True)
     with col_disconnect:
         disconnect_btn = st.button("Disconnect", use_container_width=True)
 
     if disconnect_btn:
-        for key in ("connected_db_url", "connected_db_type", "generated_sql"):
+        for key in ("connected_db_url", "connected_db_type", "current_question"):
             st.session_state.pop(key, None)
+        _reset_query_state()
         st.info("Disconnected from database.")
 
     if connect_btn:
-        if not db_url_input.strip():
-            st.warning("Please enter a database URL before connecting.")
+        if field_error:
+            st.warning(field_error)
+        elif not db_url_candidate.strip():
+            st.warning("Please provide database connection details before connecting.")
         else:
             with st.spinner(f"Connecting to {option}..."):
                 try:
-                    engine = get_engine(db_url_input.strip())
+                    engine = get_engine(db_url_candidate.strip())
                     test_connection(engine)
-                    st.session_state["connected_db_url"] = db_url_input.strip()
+                    st.session_state["connected_db_url"] = db_url_candidate.strip()
                     st.session_state["connected_db_type"] = option
-                    st.session_state.pop("generated_sql", None)
+                    _reset_query_state()
                 except Exception as exc:
                     st.session_state.pop("connected_db_url", None)
                     st.session_state.pop("connected_db_type", None)
                     st.error(f"{cnt.connect_failure(option)} Details: {exc}")
 
     if "connected_db_url" in st.session_state:
-        st.success(cnt.connect_success(st.session_state["connected_db_type"]))
+        st.success(f"● {cnt.connect_success(st.session_state['connected_db_type'])}")
 
+    st.divider()
+
+    # Model & Query Controls
+    with st.expander("⚙️ Model & Query Settings", expanded=False):
+        default_model = str(get_config_value("GEMINI_MODEL", DEFAULT_GEMINI_MODEL))
+        default_temp = float(get_config_value("TEMPERATURE", DEFAULT_TEMPERATURE))
+
+        model_options = list(AVAILABLE_GEMINI_MODELS)
+        if default_model not in model_options:
+            model_options.insert(0, default_model)
+        selected_model = st.selectbox(
+            "Gemini Model",
+            options=model_options,
+            index=model_options.index(default_model),
+        )
+        selected_temp = st.slider(
+            "Temperature",
+            min_value=0.0,
+            max_value=1.0,
+            value=min(max(default_temp, 0.0), 1.0),
+            step=0.05,
+        )
+        max_rows = st.slider(
+            "Max Rows Returned",
+            min_value=50,
+            max_value=2000,
+            value=DEFAULT_MAX_ROWS,
+            step=50,
+        )
+        include_samples = st.toggle(
+            "Include sample rows in prompt",
+            value=False,
+            help="Sends up to 3 sample rows per relevant table to Gemini for better filter accuracy.",
+        )
+
+    # Query History
+    history = st.session_state.get("query_history", [])
+    if history:
+        st.divider()
+        h_col1, h_col2 = st.columns([3, 1])
+        with h_col1:
+            st.subheader("🕒 History")
+        with h_col2:
+            if st.button("Clear", use_container_width=True):
+                st.session_state["query_history"] = []
+                st.rerun()
+
+        for idx, item in enumerate(history):
+            badge = "✅" if item["status"] == "ok" else "⚠️"
+            label = item["question"]
+            if len(label) > 36:
+                label = label[:33] + "..."
+            if st.button(
+                f"{badge} [{item['timestamp']}] {label}",
+                key=f"history_btn_{idx}",
+                use_container_width=True,
+            ):
+                st.session_state["current_question"] = item["question"]
+                st.session_state["generated_sql"] = item["sql"]
+                st.session_state.pop("sql_explanation", None)
+                st.session_state.pop("last_error", None)
+                st.rerun()
+
+
+# --- Main Content ---
 connected_url = st.session_state.get("connected_db_url")
-connected_type = st.session_state.get("connected_db_type")
+connected_type = st.session_state.get("connected_db_type", "")
 
 if not connected_url:
-    st.info("Enter your database URL in the sidebar and click **Connect** to begin.")
+    st.info(
+        "Enter your database connection details in the sidebar and click **Connect** to begin."
+    )
     st.stop()
 
-result_schema = None
+result_schema: dict = {}
 try:
     with st.spinner("Loading database schema..."):
         result_schema = load_schema(connected_url)
@@ -87,102 +271,324 @@ if not result_schema:
     st.warning("Connected successfully, but no tables were found in this database.")
     st.stop()
 
-with st.expander(cnt.view_schema):
-    st.write(f"Found {len(result_schema)} table(s):")
-    for table, info in result_schema.items():
-        pk_set = set(info.get("primary_keys", []))
-        col_display = ", ".join(
-            f"`{c['name']}` ({c['type']}{', PK' if c['name'] in pk_set else ''})"
-            for c in info.get("columns", [])
+tab_workspace, tab_schema = st.tabs(["💬 Query Workspace", "🗂️ Schema Explorer"])
+
+# --- Tab 1: Query Workspace ---
+with tab_workspace:
+    st.markdown(cnt.ask_question)
+    with st.form("text_to_sql_form"):
+        user_input = st.text_area(
+            cnt.enter_question,
+            value=st.session_state.get("current_question", ""),
+            height=90,
+            placeholder="e.g., Show the top 10 customers by total order value in the last year",
         )
-        st.markdown(f"**{table}**")
-        st.markdown(f"Columns: {col_display}")
-        fks = info.get("foreign_keys", [])
-        if fks:
-            fk_display = "; ".join(
-                f"`{', '.join(fk['constrained_columns'])}` → `{fk['referred_table']}({', '.join(fk['referred_columns'])})`"
-                for fk in fks
+        use_followup = False
+        if history:
+            use_followup = st.checkbox(
+                "Use previous query as follow-up context",
+                value=False,
             )
-            st.markdown(f"Foreign Keys: {fk_display}")
+        submitted = st.form_submit_button("✨ Generate SQL", type="primary")
 
-st.markdown(cnt.ask_question)
-with st.form("text_to_sql_form"):
-    user_input = st.text_input(cnt.enter_question)
-    submitted = st.form_submit_button("Generate SQL")
-
-if submitted:
-    if not user_input.strip():
-        st.warning("Please enter a question.")
-    else:
-        with st.spinner("Generating SQL query..."):
-            try:
-                relevant_tables = get_relevant_tables(user_input, result_schema)
-                schema_text = generate_schema_prompt(relevant_tables, result_schema)
-                sql_instruction = generate_instruction(connected_type, schema_text)
-                raw_result_sql = geminiCall(user_input, sql_instruction)
-                st.session_state["generated_sql"] = clean_sql_output(raw_result_sql)
-            except Exception as exc:
-                st.error(f"Failed to generate SQL: {exc}")
-
-if "generated_sql" in st.session_state:
-    st.subheader("Generated SQL Query")
-    st.code(st.session_state["generated_sql"], language="sql")
-
-    edit_sql = st.checkbox("Edit query", value=False)
-    if edit_sql:
-        raw_sql = st.text_area(
-            "Modified SQL",
-            value=st.session_state["generated_sql"],
-            height=150,
-        )
-    else:
-        raw_sql = st.session_state["generated_sql"]
-
-    if st.button("Execute the SQL"):
-        is_valid, validated_or_err = validate_readonly_sql(raw_sql)
-        if not is_valid:
-            st.error(f"Query blocked by safety check: {validated_or_err}")
+    if submitted:
+        if not user_input.strip():
+            st.warning("Please enter a question.")
         else:
-            with st.spinner("Executing query..."):
+            st.session_state["current_question"] = user_input.strip()
+            with st.spinner("Generating SQL query..."):
                 try:
-                    engine = get_engine(connected_url)
-                    with engine.connect() as conn:
-                        res = conn.execute(text(validated_or_err))
-                        rows = res.fetchmany(DEFAULT_MAX_ROWS + 1)
-                        columns = list(res.keys())
+                    relevant_tables = get_relevant_tables(user_input, result_schema)
+                    sample_map = None
+                    if include_samples:
+                        sample_map = {}
+                        for tbl in relevant_tables:
+                            try:
+                                _, s_rows = load_sample_rows(connected_url, tbl, limit=3)
+                                sample_map[tbl] = s_rows
+                            except Exception:
+                                pass
 
-                    truncated = len(rows) > DEFAULT_MAX_ROWS
-                    if truncated:
-                        rows = rows[:DEFAULT_MAX_ROWS]
+                    schema_text = generate_schema_prompt(
+                        relevant_tables, result_schema, sample_rows=sample_map
+                    )
+                    prev_q = history[0]["question"] if (use_followup and history) else None
+                    prev_sql = history[0]["sql"] if (use_followup and history) else None
+                    sql_instruction = generate_instruction(
+                        connected_type,
+                        schema_text,
+                        previous_question=prev_q,
+                        previous_sql=prev_sql,
+                    )
+                    raw_result_sql = geminiCall(
+                        user_input,
+                        sql_instruction,
+                        model=selected_model,
+                        temperature=selected_temp,
+                    )
+                    st.session_state["generated_sql"] = clean_sql_output(raw_result_sql)
+                    st.session_state.pop("sql_explanation", None)
+                    st.session_state.pop("last_error", None)
+                    st.session_state.pop("last_failed_sql", None)
+                except Exception as exc:
+                    st.error(f"Failed to generate SQL: {exc}")
 
-                    df = pd.DataFrame(rows, columns=columns)
-                    st.dataframe(df, use_container_width=True)
+    if "generated_sql" in st.session_state:
+        st.subheader("Generated SQL Query")
+        st.code(st.session_state["generated_sql"], language="sql")
 
-                    if truncated:
-                        st.info(
-                            f"Showing the first {DEFAULT_MAX_ROWS} rows. "
-                            "Add a LIMIT clause to control result size."
+        edit_sql = st.checkbox("Edit query before executing", value=False)
+        if edit_sql:
+            active_sql = st.text_area(
+                "Modified SQL",
+                value=st.session_state["generated_sql"],
+                height=160,
+            )
+        else:
+            active_sql = st.session_state["generated_sql"]
+
+        act_col1, act_col2, _ = st.columns([1.2, 1.2, 4])
+        with act_col1:
+            execute_clicked = st.button(
+                "▶️ Execute SQL", type="primary", use_container_width=True
+            )
+        with act_col2:
+            explain_clicked = st.button("💡 Explain SQL", use_container_width=True)
+
+        if explain_clicked:
+            with st.spinner("Explaining SQL query..."):
+                try:
+                    explanation = geminiCall(
+                        active_sql,
+                        generate_explain_instruction(connected_type),
+                        model=selected_model,
+                        temperature=0.2,
+                    )
+                    st.session_state["sql_explanation"] = explanation
+                except Exception as exc:
+                    st.error(f"Could not explain query: {exc}")
+
+        if "sql_explanation" in st.session_state:
+            st.info(st.session_state["sql_explanation"])
+
+        if execute_clicked:
+            is_valid, validated_or_err = validate_readonly_sql(active_sql)
+            if not is_valid:
+                st.error(f"Query blocked by safety check: {validated_or_err}")
+            else:
+                with st.spinner("Executing query..."):
+                    start_time = time.perf_counter()
+                    try:
+                        engine = get_engine(connected_url)
+                        with engine.connect() as conn:
+                            res = conn.execute(text(validated_or_err))
+                            rows = res.fetchmany(max_rows + 1)
+                            columns = list(res.keys())
+                        elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+
+                        truncated = len(rows) > max_rows
+                        if truncated:
+                            rows = rows[:max_rows]
+
+                        df = pd.DataFrame(rows, columns=columns)
+
+                        summary_text = ""
+                        if rows:
+                            with st.spinner("Summarizing results..."):
+                                try:
+                                    summary_input = format_result_for_summary(
+                                        rows,
+                                        columns,
+                                        len(rows),
+                                        SUMMARY_SAMPLE_ROWS,
+                                    )
+                                    api_instruct = (
+                                        f"You are a concise data analyst. Summarize the given "
+                                        f"{connected_type} SQL query result in 2-3 short sentences."
+                                    )
+                                    summary_text = geminiCall(
+                                        summary_input,
+                                        api_instruct,
+                                        model=selected_model,
+                                        temperature=0.2,
+                                    )
+                                except Exception as exc:
+                                    summary_text = f"_Summary unavailable: {exc}_"
+                        else:
+                            summary_text = "Query executed successfully and returned 0 rows."
+
+                        st.session_state["generated_sql"] = validated_or_err
+                        st.session_state["last_result"] = {
+                            "df": df,
+                            "summary": summary_text,
+                            "truncated": truncated,
+                            "max_rows": max_rows,
+                            "elapsed_ms": elapsed_ms,
+                            "sql": validated_or_err,
+                        }
+                        st.session_state.pop("last_error", None)
+                        st.session_state.pop("last_failed_sql", None)
+                        _add_history_entry(
+                            question=st.session_state.get("current_question", validated_or_err),
+                            sql=validated_or_err,
+                            status="ok",
+                            row_count=len(df),
+                            duration_ms=elapsed_ms,
+                        )
+                    except Exception as exc:
+                        st.session_state["last_error"] = str(exc)
+                        st.session_state["last_failed_sql"] = validated_or_err
+                        _add_history_entry(
+                            question=st.session_state.get("current_question", validated_or_err),
+                            sql=validated_or_err,
+                            status="error",
                         )
 
-                    if rows:
-                        with st.spinner("Summarizing results..."):
-                            try:
-                                summary_input = format_result_for_summary(
-                                    rows,
-                                    columns,
-                                    len(rows),
-                                    SUMMARY_SAMPLE_ROWS,
-                                )
-                                api_instruct = (
-                                    f"You are a concise data analyst. Summarize the given "
-                                    f"{connected_type} SQL query result in 2-3 short sentences."
-                                )
-                                nl_result = geminiCall(summary_input, api_instruct)
-                                st.write(nl_result)
-                            except Exception as exc:
-                                st.warning(f"Could not summarize results: {exc}")
-                    else:
-                        st.info("Query executed successfully and returned 0 rows.")
+        # Error display + AI Auto-Fix
+        if "last_error" in st.session_state:
+            st.error(f"Error executing query: {st.session_state['last_error']}")
+            if st.button("✨ Fix SQL with AI", type="secondary"):
+                with st.spinner("Asking Gemini to fix the SQL query..."):
+                    try:
+                        question_ctx = st.session_state.get("current_question", "")
+                        relevant_tables = get_relevant_tables(
+                            question_ctx or st.session_state["last_failed_sql"],
+                            result_schema,
+                        )
+                        schema_text = generate_schema_prompt(
+                            relevant_tables, result_schema
+                        )
+                        fix_instruct = generate_fix_instruction(
+                            connected_type, schema_text
+                        )
+                        fix_prompt = build_fix_prompt(
+                            question_ctx,
+                            st.session_state["last_failed_sql"],
+                            st.session_state["last_error"],
+                        )
+                        fixed_sql = clean_sql_output(
+                            geminiCall(
+                                fix_prompt,
+                                fix_instruct,
+                                model=selected_model,
+                                temperature=0.1,
+                            )
+                        )
+                        st.session_state["generated_sql"] = fixed_sql
+                        st.session_state.pop("last_error", None)
+                        st.session_state.pop("last_failed_sql", None)
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"AI Auto-Fix failed: {exc}")
 
-                except Exception as exc:
-                    st.error(f"Error executing query: {exc}")
+        # Persisted Results Panel
+        if "last_result" in st.session_state:
+            result_data = st.session_state["last_result"]
+            df: pd.DataFrame = result_data["df"]
+
+            st.divider()
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Rows Returned", len(df))
+            m2.metric("Columns", len(df.columns))
+            m3.metric("Execution Time", f"{result_data['elapsed_ms']:.1f} ms")
+
+            if result_data["truncated"]:
+                st.info(
+                    f"Showing the first {result_data['max_rows']} rows. "
+                    "Add a LIMIT clause or raise Max Rows in settings to view more."
+                )
+
+            res_tab_table, res_tab_summary, res_tab_chart = st.tabs(
+                ["📋 Table", "📝 AI Summary", "📈 Chart"]
+            )
+
+            with res_tab_table:
+                st.dataframe(df, use_container_width=True)
+                if not df.empty:
+                    dl1, dl2, _ = st.columns([1.2, 1.2, 4])
+                    with dl1:
+                        st.download_button(
+                            "⬇️ Download CSV",
+                            data=df.to_csv(index=False).encode("utf-8"),
+                            file_name="query_result.csv",
+                            mime="text/csv",
+                            use_container_width=True,
+                        )
+                    with dl2:
+                        st.download_button(
+                            "⬇️ Download JSON",
+                            data=df.to_json(orient="records", indent=2).encode("utf-8"),
+                            file_name="query_result.json",
+                            mime="application/json",
+                            use_container_width=True,
+                        )
+
+            with res_tab_summary:
+                st.markdown(result_data["summary"])
+
+            with res_tab_chart:
+                if df.empty or len(df.columns) < 2:
+                    st.info("Need at least 2 columns and 1 row to build a chart.")
+                else:
+                    all_cols, numeric_cols = suggest_chart_columns(df)
+                    if not numeric_cols:
+                        st.info(
+                            "No numeric columns were found in the result set to plot on the Y-axis."
+                        )
+                    else:
+                        c1, c2, c3, c4 = st.columns(4)
+                        with c1:
+                            chart_type = st.selectbox("Chart Type", CHART_TYPES)
+                        with c2:
+                            default_x = next(
+                                (c for c in all_cols if c not in numeric_cols),
+                                all_cols[0],
+                            )
+                            x_col = st.selectbox(
+                                "X-Axis",
+                                all_cols,
+                                index=all_cols.index(default_x),
+                            )
+                        with c3:
+                            y_col = st.selectbox("Y-Axis", numeric_cols)
+                        with c4:
+                            color_options = ["None"] + all_cols
+                            color_col = st.selectbox("Color (optional)", color_options)
+
+                        try:
+                            chart = build_altair_chart(
+                                df, chart_type, x_col, y_col, color_col
+                            )
+                            st.altair_chart(chart, use_container_width=True)
+                        except Exception as exc:
+                            st.warning(f"Could not render chart: {exc}")
+
+# --- Tab 2: Schema Explorer ---
+with tab_schema:
+    total_tables = len(result_schema)
+    total_columns = sum(len(info.get("columns", [])) for info in result_schema.values())
+    total_fks = sum(len(info.get("foreign_keys", [])) for info in result_schema.values())
+
+    sm1, sm2, sm3 = st.columns(3)
+    sm1.metric("Tables", total_tables)
+    sm2.metric("Columns", total_columns)
+    sm3.metric("Foreign Keys", total_fks)
+
+    search_term = st.text_input(
+        "🔍 Search tables, columns, or data types",
+        placeholder="e.g., user, amount, INTEGER",
+    )
+    schema_df = schema_to_dataframe(result_schema, search_term=search_term)
+    st.dataframe(schema_df, use_container_width=True, hide_index=True)
+
+    st.subheader("Preview Table Sample Data")
+    preview_table = st.selectbox("Select a table", list(result_schema.keys()))
+    if st.button("Load Sample (5 rows)"):
+        with st.spinner(f"Fetching sample rows from {preview_table}..."):
+            try:
+                cols, s_rows = load_sample_rows(connected_url, preview_table, limit=5)
+                st.dataframe(
+                    pd.DataFrame(s_rows, columns=cols), use_container_width=True
+                )
+            except Exception as exc:
+                st.error(f"Failed to load sample rows: {exc}")

@@ -1,7 +1,14 @@
 supported_databases = ["PostgreSQL", "MySQL", "SQLite"]
 
-DEFAULT_GEMINI_MODEL = "gemini-2.0-flash"
-DEFAULT_MAX_TOKENS = 1024
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+AVAILABLE_GEMINI_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+]
+DEFAULT_MAX_TOKENS = 2048
 DEFAULT_TEMPERATURE = 0.2
 
 DEFAULT_MAX_ROWS = 500

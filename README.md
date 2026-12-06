@@ -1,18 +1,20 @@
 # Text-to-SQL — Gemini + Streamlit + SQLAlchemy
 
-A compact Streamlit application that converts natural-language questions into SQL using Google's Gemini API and executes validated, read-only queries against **PostgreSQL**, **MySQL**, or **SQLite** databases.
+A Streamlit application that converts natural-language questions into SQL using Google's Gemini API and executes validated, read-only queries against **PostgreSQL**, **MySQL**, or **SQLite** databases.
 
 ---
 
 ## Key features
 
-- **Natural Language to SQL** via Google Gemini (`google-genai`)
+- **Natural Language to SQL** via Google Gemini (`google-genai`) with optional multi-turn follow-up context
 - **Multi-database support** (PostgreSQL, MySQL, SQLite) using SQLAlchemy's dialect-agnostic Inspector
-- **Rich schema inspection** displaying tables, column types, primary keys, and foreign key relationships
-- **Preview and edit** generated SQL with syntax highlighting before execution
-- **Static read-only SQL guardrails** allowing only single `SELECT` / `WITH` queries and blocking destructive DDL/DML statements (`DELETE`, `DROP`, `UPDATE`, `INSERT`, `ALTER`, `TRUNCATE`, `PRAGMA`, `SELECT ... INTO`, multi-statement queries, etc.)
-- **Result row capping & concise AI summaries** bounded to a safe sample size
-- **Flexible configuration** via `.streamlit/secrets.toml` or environment variables (`.env`)
+- **Flexible connection setup** via raw connection URL or structured fields (Host, Port, User, Password, DB / SQLite file path)
+- **Searchable Schema Explorer** showing tables, column types, primary keys, foreign keys, and on-demand sample row previews
+- **SQL Preview, Edit & Explain** with syntax highlighting and plain-English SQL explanations
+- **AI Auto-Fix** to automatically repair failed queries using the database error message and schema
+- **Static read-only SQL guardrails** allowing only single `SELECT` / `WITH` queries and blocking destructive DDL/DML statements
+- **Interactive Results Panel** with execution metrics (row count, columns, latency in ms), **CSV / JSON export**, concise **AI summaries**, and **Altair visualizations** (Bar, Line, Scatter, Area)
+- **Session Query History** to reload and re-run previous queries, plus sidebar controls for Gemini model, temperature, max rows, and opt-in sample rows in prompts
 
 ---
 
@@ -20,18 +22,20 @@ A compact Streamlit application that converts natural-language questions into SQ
 
 ```text
 text-to-sql/
-├── app.py                      # Streamlit UI and query orchestration
+├── app.py                      # Streamlit wide-layout UI (Workspace, Schema Explorer, History)
 ├── services/
-│   ├── connect.py              # Cached SQLAlchemy engine creation & connection testing
-│   ├── schema.py               # Cross-DB schema inspection & prompt formatting
-│   ├── services.py             # Prompt construction, table relevance matching, summary formatting
-│   ├── sql_validator.py        # Static read-only SQL validator & markdown fence cleaner
-│   └── llm.py                  # Lazy Gemini client with secrets/env fallback & error handling
+│   ├── charts.py               # Altair chart builder and column auto-detection
+│   ├── connect.py              # Cached SQLAlchemy engine creation, URL builder & connection testing
+│   ├── llm.py                  # Lazy Gemini client with secrets/env fallback & runtime overrides
+│   ├── schema.py               # Cross-DB schema inspection, sample row preview & DataFrame flattener
+│   ├── services.py             # Prompts (SQL, follow-up, explain, auto-fix), table matching & summaries
+│   └── sql_validator.py        # Static read-only SQL validator & markdown fence cleaner
 ├── utils/
 │   ├── config.py               # Supported databases and default limits/model settings
 │   └── constant.py             # UI labels and dynamic status messages
 ├── tests/
-│   └── test_phase1.py          # Unit tests for SQL validation, schema inspection, and table matching
+│   ├── test_phase1.py          # Unit tests for SQL validation, schema inspection, and table matching
+│   └── test_phase2.py          # Unit tests for URL builder, schema search, prompts, and charts
 ├── .streamlit/secrets.toml     # Local secrets (not committed)
 ├── requirements.txt            # Pinned Python dependencies
 └── README.md
@@ -41,10 +45,11 @@ text-to-sql/
 
 ## Architecture overview
 
-1. **UI (`app.py`):** Manages explicit database connection state, displays inspected schema, renders/edits SQL, and displays query results and summaries.
-2. **Database & Schema Layer (`services/connect.py`, `services/schema.py`):** Caches SQLAlchemy engines via `@st.cache_resource` and inspects tables, column types, primary keys, and foreign keys across PostgreSQL, MySQL, and SQLite.
-3. **LLM Layer (`services/llm.py`, `services/services.py`):** Selects relevant tables (including foreign-key related tables) and calls Gemini to generate SQL and summarize bounded query result samples.
+1. **UI (`app.py`):** Wide-layout Streamlit interface with sidebar connection/model controls, query history, a **Query Workspace** tab (generate, edit, explain, execute, auto-fix, export, visualize), and a **Schema Explorer** tab.
+2. **Database & Schema Layer (`services/connect.py`, `services/schema.py`):** Caches SQLAlchemy engines via `@st.cache_resource`, constructs URLs safely with `URL.create()`, and inspects tables, column types, primary keys, foreign keys, and optional sample rows across PostgreSQL, MySQL, and SQLite.
+3. **LLM Layer (`services/llm.py`, `services/services.py`):** Selects relevant tables (including FK-linked tables) and calls Gemini for SQL generation, follow-ups, SQL explanation, error auto-fixing, and bounded result summarization.
 4. **SQL Safety Layer (`services/sql_validator.py`):** Lexes and validates queries prior to execution to enforce single-statement, read-only `SELECT`/`WITH` execution.
+5. **Visualization Layer (`services/charts.py`):** Builds interactive Altair charts directly from query result DataFrames.
 
 ---
 
@@ -95,13 +100,13 @@ Create `.streamlit/secrets.toml` (do **not** commit this file):
 ```toml
 GEMINI_API_KEY = "your-gemini-api-key"
 
-# Optional overrides (defaults shown below)
-GEMINI_MODEL = "gemini-2.0-flash"
-MAXTOKEN = 1024
+# Optional overrides (defaults shown below; also editable in the sidebar)
+GEMINI_MODEL = "gemini-2.5-flash"
+MAXTOKEN = 2048
 TEMPERATURE = 0.2
 ```
 
-Alternatively, you can provide the same keys as environment variables or in a local `.env` file. Database URLs are entered directly in the sidebar when connecting:
+Alternatively, you can provide the same keys as environment variables or in a local `.env` file. Database connections are configured in the sidebar via either a **Connection URL** or **Connection Fields**:
 
 - **PostgreSQL:** `postgresql+psycopg2://username:password@host:port/dbname`
 - **MySQL:** `mysql+pymysql://username:password@host:port/dbname`
@@ -133,13 +138,14 @@ python -m unittest discover -s tests -v
 - Static SQL validation blocks destructive statements and multi-statement queries, but in production you should also:
   - Connect using a **read-only database user/role**
   - Enforce server-side statement timeouts
+  - Keep *"Include sample rows in prompt"* off when querying sensitive PII
   - Monitor and audit executed queries
 
 ---
 
 ## Troubleshooting
 
-- **Database connection fails:** Verify the SQLAlchemy URL format, credentials, network access, and that the required driver (`psycopg2-binary` for PostgreSQL, `PyMySQL` for MySQL) is installed.
+- **Database connection fails:** Verify the URL or host/port/credentials, network access, and that the required driver (`psycopg2-binary` for PostgreSQL, `PyMySQL` for MySQL) is installed.
 - **Gemini authentication failed:** Confirm `GEMINI_API_KEY` is set in `.streamlit/secrets.toml` or your environment variables.
 - **Query blocked by safety check:** Only single read-only `SELECT` (or `WITH ... SELECT`) queries are allowed.
 
@@ -148,4 +154,4 @@ python -m unittest discover -s tests -v
 ## License & acknowledgements
 
 - Provided as-is for demonstration and internal tooling. Add a `LICENSE` file appropriate for your project.
-- Acknowledgements: Google Gemini API, Streamlit, SQLAlchemy.
+- Acknowledgements: Google Gemini API, Streamlit, SQLAlchemy, Altair.
