@@ -6,14 +6,17 @@ A Streamlit application that converts natural-language questions into SQL using 
 
 ## Key features
 
-- **Natural Language to SQL** via Google Gemini (`google-genai`) with optional multi-turn follow-up context
+- **Natural Language to SQL** via Google Gemini (`google-genai`) with optional multi-turn follow-up context and **automatic fallback** to `gemini-2.5-flash-lite` on `503`/`504` API spikes
+- **One-Click Suggested Questions** tailored to your connected database schema
 - **Multi-database support** (PostgreSQL, MySQL, SQLite) using SQLAlchemy's dialect-agnostic Inspector
-- **Flexible connection setup** via raw connection URL or structured fields (Host, Port, User, Password, DB / SQLite file path)
-- **Searchable Schema Explorer** showing tables, column types, primary keys, foreign keys, and on-demand sample row previews
+- **Flexible connection setup** via raw connection URL, structured fields (Host, Port, User, Password, DB), or **drag-and-drop SQLite `.db`/`.sqlite` file upload**
+- **Direct SQL Scratchpad** tab for running, explaining, and AI-fixing custom read-only SQL queries
+- **Searchable Schema Explorer & ER Diagram** showing tables, column types, primary keys, foreign keys, on-demand sample row previews, and a visual Graphviz Entity-Relationship diagram (with multi-schema support for PostgreSQL)
+- **Live Token Usage Tracking** per query and across the session (input, output, thinking, and total tokens)
 - **SQL Preview, Edit & Explain** with syntax highlighting and plain-English SQL explanations
 - **AI Auto-Fix** to automatically repair failed queries using the database error message and schema
 - **Static read-only SQL guardrails** allowing only single `SELECT` / `WITH` queries and blocking destructive DDL/DML statements
-- **Interactive Results Panel** with execution metrics (row count, columns, latency in ms), **CSV / JSON export**, concise **AI summaries**, and **Altair visualizations** (Bar, Line, Scatter, Area)
+- **Interactive Results Panel** with execution metrics (row count, columns, latency in ms), **CSV / JSON export**, concise **AI summaries**, and **smart-default Altair visualizations** (Bar, Line, Scatter, Area)
 - **Session Query History** to reload and re-run previous queries, plus sidebar controls for Gemini model, temperature, max rows, and opt-in sample rows in prompts
 
 ---
@@ -35,7 +38,10 @@ text-to-sql/
 │   └── constant.py             # UI labels and dynamic status messages
 ├── tests/
 │   ├── test_phase1.py          # Unit tests for SQL validation, schema inspection, and table matching
-│   └── test_phase2.py          # Unit tests for URL builder, schema search, prompts, and charts
+│   ├── test_phase2.py          # Unit tests for URL builder, schema search, prompts, and charts
+│   ├── test_phase3.py          # Unit tests for model fallback, starter questions, and SQLite upload
+│   └── test_phase4.py          # Unit tests for token tracking, ER diagrams, and smart chart defaults
+├── sample_db_postgres.sql      # Sample PostgreSQL e-commerce database script
 ├── .streamlit/secrets.toml     # Local secrets (not committed)
 ├── requirements.txt            # Pinned Python dependencies
 └── README.md

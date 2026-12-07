@@ -1,3 +1,4 @@
+import json
 import re
 from typing import Any
 
@@ -64,6 +65,42 @@ def generate_explain_instruction(option: str) -> str:
         "in clear, plain English using short bullet points (tables used, filters, joins, "
         "aggregations, and sorting). Keep it concise."
     )
+
+
+def generate_starter_questions_instruction(option: str, schema_text: str) -> str:
+    return (
+        f"You are a data analyst helping a user explore a {option} database. "
+        f"Given the schema below, suggest 4 diverse, insightful natural-language questions "
+        f"that showcase aggregations, joins, filtering, or trends.\n\n"
+        f"Schema:\n{schema_text}\n\n"
+        "Rules:\n"
+        "- Return ONLY a JSON array of 4 short question strings (no markdown fences or extra prose).\n"
+        "- Keep each question under 12 words."
+    )
+
+
+def parse_starter_questions(raw_text: str, max_items: int = 4) -> list[str]:
+    """Parse Gemini's JSON array (or fallback bulleted/numbered list) into clean questions."""
+    if not raw_text:
+        return []
+    cleaned = raw_text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, list):
+            return [str(item).strip() for item in parsed if str(item).strip()][:max_items]
+    except json.JSONDecodeError:
+        pass
+
+    # Fallback: parse line-by-line bulleted or numbered lists
+    questions: list[str] = []
+    for line in cleaned.splitlines():
+        item = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip().strip('"').strip("'")
+        if item:
+            questions.append(item)
+    return questions[:max_items]
 
 
 def get_relevant_tables(

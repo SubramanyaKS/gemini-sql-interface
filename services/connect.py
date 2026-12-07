@@ -1,3 +1,7 @@
+import hashlib
+from pathlib import Path
+import tempfile
+
 import streamlit as st
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, URL
@@ -45,7 +49,7 @@ def build_db_url(
             raise ValueError("Please provide a SQLite database file path.")
         if path.startswith("sqlite:///"):
             return path
-        return f"sqlite:///{path}"
+        return f"sqlite:///{Path(path).as_posix()}"
 
     driver = "postgresql+psycopg2" if option == "PostgreSQL" else "mysql+pymysql"
     if not host.strip() or not database.strip():
@@ -60,3 +64,20 @@ def build_db_url(
         database=database.strip(),
     )
     return url_obj.render_as_string(hide_password=False)
+
+
+def save_uploaded_sqlite(file_bytes: bytes, filename: str = "uploaded.db") -> str:
+    """Persist uploaded SQLite bytes to a deterministic temp file and return a SQLAlchemy URL."""
+    if not file_bytes:
+        raise ValueError("Uploaded SQLite file is empty.")
+
+    digest = hashlib.sha256(file_bytes).hexdigest()[:12]
+    safe_name = Path(filename).name.replace(" ", "_") or "uploaded.db"
+    upload_dir = Path(tempfile.gettempdir()) / "text_to_sql_uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+
+    target_path = upload_dir / f"{digest}_{safe_name}"
+    if not target_path.exists():
+        target_path.write_bytes(file_bytes)
+
+    return f"sqlite:///{target_path.resolve().as_posix()}"

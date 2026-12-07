@@ -1,6 +1,7 @@
 supported_databases = ["PostgreSQL", "MySQL", "SQLite"]
 
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+FALLBACK_GEMINI_MODEL = "gemini-2.5-flash-lite"
 AVAILABLE_GEMINI_MODELS = [
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
