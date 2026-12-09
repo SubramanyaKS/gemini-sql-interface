@@ -1,0 +1,13 @@
+.git/
+.github/
+.venv/
+__pycache__/
+*.pyc
+.streamlit/secrets.toml
+.env
+.local_data/
+tests/
+*.db
+*.sqlite
+*.sqlite3
+sample_db_postgres.sql

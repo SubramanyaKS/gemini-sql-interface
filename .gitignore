@@ -1,4 +1,7 @@
 .venv/
 .streamlit/secrets.toml
-__pycache__
+.local_data/
+__pycache__/
+*.pyc
+
 

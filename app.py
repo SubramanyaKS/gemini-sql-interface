@@ -3,7 +3,6 @@ import time
 
 import pandas as pd
 import streamlit as st
-from sqlalchemy import text
 
 from services.charts import (
     CHART_TYPES,
@@ -13,6 +12,7 @@ from services.charts import (
 )
 from services.connect import (
     build_db_url,
+    execute_readonly_query,
     get_default_port,
     get_engine,
     get_placeholder,
@@ -39,11 +39,20 @@ from services.services import (
     parse_starter_questions,
 )
 from services.sql_validator import clean_sql_output, validate_readonly_sql
+from services.storage import (
+    append_history,
+    clear_history,
+    delete_bookmark,
+    load_bookmarks,
+    load_history,
+    save_bookmark,
+)
 from utils import constant as cnt
 from utils.config import (
     AVAILABLE_GEMINI_MODELS,
     DEFAULT_GEMINI_MODEL,
     DEFAULT_MAX_ROWS,
+    DEFAULT_QUERY_TIMEOUT_SECONDS,
     DEFAULT_TEMPERATURE,
     SUMMARY_SAMPLE_ROWS,
     supported_databases,
@@ -159,19 +168,15 @@ def _add_history_entry(
     row_count: int | None = None,
     duration_ms: float | None = None,
 ) -> None:
-    history = st.session_state.setdefault("query_history", [])
-    history.insert(
-        0,
-        {
-            "timestamp": datetime.now().strftime("%H:%M:%S"),
-            "question": question,
-            "sql": sql,
-            "status": status,
-            "row_count": row_count,
-            "duration_ms": duration_ms,
-        },
-    )
-    st.session_state["query_history"] = history[:20]
+    entry = {
+        "timestamp": datetime.now().strftime("%H:%M:%S"),
+        "question": question,
+        "sql": sql,
+        "status": status,
+        "row_count": row_count,
+        "duration_ms": duration_ms,
+    }
+    st.session_state["query_history"] = append_history(entry, max_items=20)
 
 
 def _generate_sql_for_question(
@@ -227,18 +232,15 @@ def _execute_readonly_query(
     validated_sql: str,
     max_rows: int,
     selected_model: str,
+    timeout_seconds: int = DEFAULT_QUERY_TIMEOUT_SECONDS,
 ) -> dict:
-    start_time = time.perf_counter()
     engine = get_engine(connected_url)
-    with engine.connect() as conn:
-        res = conn.execute(text(validated_sql))
-        rows = res.fetchmany(max_rows + 1)
-        columns = list(res.keys())
-    elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-
-    truncated = len(rows) > max_rows
-    if truncated:
-        rows = rows[:max_rows]
+    rows, columns, truncated, elapsed_ms = execute_readonly_query(
+        engine,
+        validated_sql,
+        max_rows=max_rows,
+        timeout_seconds=timeout_seconds,
+    )
 
     df = pd.DataFrame(rows, columns=columns)
 
@@ -392,6 +394,11 @@ def _render_results_panel(result_data: dict, key_prefix: str) -> None:
 
 
 # --- Header ---
+if "query_history" not in st.session_state:
+    st.session_state["query_history"] = load_history()
+if "bookmarks" not in st.session_state:
+    st.session_state["bookmarks"] = load_bookmarks()
+
 st.title(f"🗄️ {cnt.title}")
 st.caption(cnt.caption)
 
@@ -552,6 +559,14 @@ with st.sidebar:
             value=DEFAULT_MAX_ROWS,
             step=50,
         )
+        query_timeout = st.slider(
+            "Query Timeout (sec)",
+            min_value=5,
+            max_value=60,
+            value=DEFAULT_QUERY_TIMEOUT_SECONDS,
+            step=5,
+            help="Database-enforced maximum execution time per query.",
+        )
         include_samples = st.toggle(
             "Include sample rows in prompt",
             value=False,
@@ -577,6 +592,34 @@ with st.sidebar:
         else:
             st.caption("No Gemini API calls made in this session yet.")
 
+    # Saved Bookmarks
+    bookmarks = st.session_state.get("bookmarks", [])
+    if bookmarks:
+        st.divider()
+        st.subheader("⭐ Bookmarks")
+        for b_idx, bm in enumerate(bookmarks):
+            b_col1, b_col2 = st.columns([4, 1])
+            with b_col1:
+                if st.button(
+                    f"⭐ {bm['name']}",
+                    key=f"bm_load_{bm.get('id', b_idx)}",
+                    use_container_width=True,
+                ):
+                    st.session_state["current_question"] = bm.get("question", "")
+                    st.session_state["generated_sql"] = bm.get("sql", "")
+                    st.session_state.pop("sql_explanation", None)
+                    st.session_state.pop("last_error", None)
+                    st.rerun()
+            with b_col2:
+                if st.button(
+                    "🗑️",
+                    key=f"bm_del_{bm.get('id', b_idx)}",
+                    use_container_width=True,
+                    help="Delete bookmark",
+                ):
+                    st.session_state["bookmarks"] = delete_bookmark(bm["id"])
+                    st.rerun()
+
     # Query History
     history = st.session_state.get("query_history", [])
     if history:
@@ -586,6 +629,7 @@ with st.sidebar:
             st.subheader("🕒 History")
         with h_col2:
             if st.button("Clear", use_container_width=True):
+                clear_history()
                 st.session_state["query_history"] = []
                 st.rerun()
 
@@ -755,13 +799,32 @@ with tab_workspace:
         else:
             active_sql = st.session_state["generated_sql"]
 
-        act_col1, act_col2, _ = st.columns([1.2, 1.2, 4])
+        act_col1, act_col2, act_col3, _ = st.columns([1.2, 1.2, 1.2, 3])
         with act_col1:
             execute_clicked = st.button(
                 "▶️ Execute SQL", type="primary", use_container_width=True
             )
         with act_col2:
             explain_clicked = st.button("💡 Explain SQL", use_container_width=True)
+        with act_col3:
+            with st.popover("⭐ Bookmark", use_container_width=True):
+                bm_name = st.text_input(
+                    "Bookmark Name",
+                    value=st.session_state.get("current_question", "")[:40],
+                    key="ws_bm_name",
+                )
+                if st.button("Save", key="ws_bm_save", type="primary"):
+                    try:
+                        st.session_state["bookmarks"] = save_bookmark(
+                            bm_name,
+                            st.session_state.get("current_question", ""),
+                            active_sql,
+                            connected_type,
+                        )
+                        st.toast(f"Saved bookmark: {bm_name}", icon="⭐")
+                        st.rerun()
+                    except ValueError as exc:
+                        st.warning(str(exc))
 
         if explain_clicked:
             with st.spinner("Explaining SQL query..."):
@@ -793,6 +856,7 @@ with tab_workspace:
                             validated_or_err,
                             max_rows,
                             selected_model,
+                            timeout_seconds=query_timeout,
                         )
                         st.session_state["generated_sql"] = validated_or_err
                         st.session_state["last_result"] = res_data
@@ -880,7 +944,7 @@ with tab_scratchpad:
         key="scratch_editor_input",
     )
 
-    sc1, sc2, _ = st.columns([1.2, 1.2, 4])
+    sc1, sc2, sc3, _ = st.columns([1.2, 1.2, 1.2, 3])
     with sc1:
         run_scratch = st.button(
             "▶️ Run Query",
@@ -892,6 +956,25 @@ with tab_scratchpad:
         explain_scratch = st.button(
             "💡 Explain SQL", key="explain_scratch_btn", use_container_width=True
         )
+    with sc3:
+        with st.popover("⭐ Bookmark", use_container_width=True):
+            sc_bm_name = st.text_input(
+                "Bookmark Name",
+                placeholder="e.g., Monthly Revenue",
+                key="sc_bm_name",
+            )
+            if st.button("Save", key="sc_bm_save", type="primary"):
+                try:
+                    st.session_state["bookmarks"] = save_bookmark(
+                        sc_bm_name,
+                        f"[SQL] {sc_bm_name}",
+                        scratch_sql,
+                        connected_type,
+                    )
+                    st.toast(f"Saved bookmark: {sc_bm_name}", icon="⭐")
+                    st.rerun()
+                except ValueError as exc:
+                    st.warning(str(exc))
 
     if explain_scratch:
         if not scratch_sql.strip():

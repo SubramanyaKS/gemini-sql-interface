@@ -15,9 +15,10 @@ A Streamlit application that converts natural-language questions into SQL using 
 - **Live Token Usage Tracking** per query and across the session (input, output, thinking, and total tokens)
 - **SQL Preview, Edit & Explain** with syntax highlighting and plain-English SQL explanations
 - **AI Auto-Fix** to automatically repair failed queries using the database error message and schema
-- **Static read-only SQL guardrails** allowing only single `SELECT` / `WITH` queries and blocking destructive DDL/DML statements
+- **Static + DB-Level Read-Only Guardrails & Timeouts** allowing only single `SELECT` / `WITH` queries, plus database-enforced read-only transactions (`SET TRANSACTION READ ONLY` / `PRAGMA query_only = ON`) and configurable query timeouts
 - **Interactive Results Panel** with execution metrics (row count, columns, latency in ms), **CSV / JSON export**, concise **AI summaries**, and **smart-default Altair visualizations** (Bar, Line, Scatter, Area)
-- **Session Query History** to reload and re-run previous queries, plus sidebar controls for Gemini model, temperature, max rows, and opt-in sample rows in prompts
+- **Persistent Bookmarks & Query History** saved locally (`.local_data/state.json`) so starred queries and history survive refreshes and restarts, plus sidebar controls for Gemini model, temperature, timeout, max rows, and opt-in sample rows in prompts
+- **Docker & GitHub Actions CI** ready for containerized deployment and automated testing on every push/PR
 
 ---
 
@@ -32,7 +33,8 @@ text-to-sql/
 │   ├── llm.py                  # Lazy Gemini client with secrets/env fallback & runtime overrides
 │   ├── schema.py               # Cross-DB schema inspection, sample row preview & DataFrame flattener
 │   ├── services.py             # Prompts (SQL, follow-up, explain, auto-fix), table matching & summaries
-│   └── sql_validator.py        # Static read-only SQL validator & markdown fence cleaner
+│   ├── sql_validator.py        # Static read-only SQL validator & markdown fence cleaner
+│   └── storage.py              # Persistent local JSON storage for bookmarks and query history
 ├── utils/
 │   ├── config.py               # Supported databases and default limits/model settings
 │   └── constant.py             # UI labels and dynamic status messages
@@ -40,7 +42,11 @@ text-to-sql/
 │   ├── test_phase1.py          # Unit tests for SQL validation, schema inspection, and table matching
 │   ├── test_phase2.py          # Unit tests for URL builder, schema search, prompts, and charts
 │   ├── test_phase3.py          # Unit tests for model fallback, starter questions, and SQLite upload
-│   └── test_phase4.py          # Unit tests for token tracking, ER diagrams, and smart chart defaults
+│   ├── test_phase4.py          # Unit tests for token tracking, ER diagrams, and smart chart defaults
+│   └── test_phase5.py          # Unit tests for DB-level read-only, timeouts, and persistent storage
+├── .github/workflows/ci.yml    # GitHub Actions CI workflow
+├── Dockerfile                  # Container build for production deployment
+├── .dockerignore
 ├── sample_db_postgres.sql      # Sample PostgreSQL e-commerce database script
 ├── .streamlit/secrets.toml     # Local secrets (not committed)
 ├── requirements.txt            # Pinned Python dependencies
@@ -122,11 +128,18 @@ Alternatively, you can provide the same keys as environment variables or in a lo
 
 ## Running the app
 
+### Locally
 ```bash
 streamlit run app.py
 ```
 
 Open the URL printed by Streamlit (typically `http://localhost:8501`).
+
+### With Docker
+```bash
+docker build -t text-to-sql .
+docker run -p 8501:8501 -e GEMINI_API_KEY="your-gemini-api-key" text-to-sql
+```
 
 ---
 

@@ -1,10 +1,14 @@
 import hashlib
 from pathlib import Path
 import tempfile
+import time
+from typing import Any
 
 import streamlit as st
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, URL
+
+from utils.config import DEFAULT_QUERY_TIMEOUT_SECONDS
 
 
 @st.cache_resource(show_spinner=False)
@@ -17,6 +21,79 @@ def test_connection(engine: Engine) -> None:
     """Verify the database engine can establish a working connection."""
     with engine.connect() as conn:
         conn.execute(text("SELECT 1"))
+
+
+def execute_readonly_query(
+    engine: Engine,
+    sql: str,
+    max_rows: int,
+    timeout_seconds: float = DEFAULT_QUERY_TIMEOUT_SECONDS,
+) -> tuple[list[tuple[Any, ...]], list[str], bool, float]:
+    """Execute a SQL query inside a DB-enforced read-only context with a timeout.
+
+    Returns:
+        (rows, columns, truncated, elapsed_ms)
+    """
+    dialect = engine.dialect.name.lower()
+    timeout_ms = max(1, int(timeout_seconds * 1000))
+    start_time = time.perf_counter()
+
+    with engine.connect() as conn:
+        if dialect == "postgresql":
+            with conn.begin():
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                conn.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
+                res = conn.execute(text(sql))
+                rows = [tuple(r) for r in res.fetchmany(max_rows + 1)]
+                columns = list(res.keys())
+        elif dialect == "mysql":
+            try:
+                conn.execute(text(f"SET SESSION max_execution_time = {timeout_ms}"))
+            except Exception:
+                pass
+            try:
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                with conn.begin():
+                    res = conn.execute(text(sql))
+                    rows = [tuple(r) for r in res.fetchmany(max_rows + 1)]
+                    columns = list(res.keys())
+            finally:
+                try:
+                    conn.execute(text("SET SESSION max_execution_time = 0"))
+                except Exception:
+                    pass
+        elif dialect == "sqlite":
+            deadline = time.monotonic() + max(0.05, float(timeout_seconds))
+            raw_conn = conn.connection.driver_connection
+
+            def _check_timeout() -> int:
+                return 1 if time.monotonic() > deadline else 0
+
+            if hasattr(raw_conn, "set_progress_handler"):
+                raw_conn.set_progress_handler(_check_timeout, 10_000)
+            conn.execute(text("PRAGMA query_only = ON"))
+            try:
+                res = conn.execute(text(sql))
+                rows = [tuple(r) for r in res.fetchmany(max_rows + 1)]
+                columns = list(res.keys())
+            finally:
+                if hasattr(raw_conn, "set_progress_handler"):
+                    raw_conn.set_progress_handler(None, 0)
+                try:
+                    conn.execute(text("PRAGMA query_only = OFF"))
+                except Exception:
+                    pass
+        else:
+            res = conn.execute(text(sql))
+            rows = [tuple(r) for r in res.fetchmany(max_rows + 1)]
+            columns = list(res.keys())
+
+    elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+    truncated = len(rows) > max_rows
+    if truncated:
+        rows = rows[:max_rows]
+
+    return rows, columns, truncated, elapsed_ms
 
 
 def get_placeholder(option: str) -> str:
