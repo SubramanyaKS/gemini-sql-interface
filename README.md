@@ -9,7 +9,7 @@ A Streamlit application that converts natural-language questions into SQL using 
 - **Natural Language to SQL** via Google Gemini (`google-genai`) with optional multi-turn follow-up context and **automatic fallback** to `gemini-2.5-flash-lite` on `503`/`504` API spikes
 - **One-Click Suggested Questions** tailored to your connected database schema
 - **Multi-database support** (PostgreSQL, MySQL, SQLite) using SQLAlchemy's dialect-agnostic Inspector
-- **Flexible connection setup** via raw connection URL, structured fields (Host, Port, User, Password, DB), or **drag-and-drop SQLite `.db`/`.sqlite` file upload**
+- **Flexible connection setup & Saved Profiles** via raw connection URL, structured fields (Host, Port, User, Password, DB), **drag-and-drop SQLite `.db`/`.sqlite` file upload**, and named local connection profiles (passwords are never stored)
 - **Direct SQL Scratchpad** tab for running, explaining, and AI-fixing custom read-only SQL queries
 - **Searchable Schema Explorer & ER Diagram** showing tables, column types, primary keys, foreign keys, on-demand sample row previews, and a visual Graphviz Entity-Relationship diagram (with multi-schema support for PostgreSQL)
 - **Live Token Usage Tracking** per query and across the session (input, output, thinking, and total tokens)

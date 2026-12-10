@@ -43,9 +43,12 @@ from services.storage import (
     append_history,
     clear_history,
     delete_bookmark,
+    delete_profile,
     load_bookmarks,
     load_history,
+    load_profiles,
     save_bookmark,
+    save_profile,
 )
 from utils import constant as cnt
 from utils.config import (
@@ -398,6 +401,8 @@ if "query_history" not in st.session_state:
     st.session_state["query_history"] = load_history()
 if "bookmarks" not in st.session_state:
     st.session_state["bookmarks"] = load_bookmarks()
+if "connection_profiles" not in st.session_state:
+    st.session_state["connection_profiles"] = load_profiles()
 
 st.title(f"🗄️ {cnt.title}")
 st.caption(cnt.caption)
@@ -405,23 +410,71 @@ st.caption(cnt.caption)
 # --- Sidebar ---
 with st.sidebar:
     st.header("Database Connection")
-    option = st.selectbox("Database Type", supported_databases)
+
+    profiles = st.session_state.get("connection_profiles", [])
+    active_profile = None
+    if profiles:
+        profile_names = ["— New / Manual —"] + [p["name"] for p in profiles]
+        p_col1, p_col2 = st.columns([4, 1])
+        with p_col1:
+            selected_profile_name = st.selectbox(
+                "Saved Profile",
+                options=profile_names,
+                index=0,
+            )
+        active_profile = next(
+            (p for p in profiles if p["name"] == selected_profile_name), None
+        )
+        with p_col2:
+            st.markdown("<div style='height: 28px'></div>", unsafe_allow_html=True)
+            if active_profile and st.button(
+                "🗑️",
+                key=f"del_prof_{active_profile['id']}",
+                use_container_width=True,
+                help="Delete selected profile",
+            ):
+                st.session_state["connection_profiles"] = delete_profile(
+                    active_profile["id"]
+                )
+                st.rerun()
+
+    profile_key = active_profile["id"] if active_profile else "manual"
+    default_db_idx = (
+        supported_databases.index(active_profile["db_type"])
+        if active_profile and active_profile.get("db_type") in supported_databases
+        else 0
+    )
+    option = st.selectbox(
+        "Database Type",
+        supported_databases,
+        index=default_db_idx,
+        key=f"db_type_{profile_key}",
+    )
 
     if option == "SQLite":
+        sqlite_modes = ["Upload File", "File Path", "Connection URL"]
+        default_mode_idx = 1 if active_profile else 0
         conn_mode = st.radio(
             "Connection Mode",
-            ["Upload File", "File Path", "Connection URL"],
+            sqlite_modes,
+            index=default_mode_idx,
             horizontal=True,
+            key=f"conn_mode_sqlite_{profile_key}",
         )
     else:
+        rdb_modes = ["Connection URL", "Connection Fields"]
+        default_mode_idx = 1 if active_profile else 0
         conn_mode = st.radio(
             "Connection Mode",
-            ["Connection URL", "Connection Fields"],
+            rdb_modes,
+            index=default_mode_idx,
             horizontal=True,
+            key=f"conn_mode_rdb_{profile_key}",
         )
 
     db_url_candidate = ""
     field_error = None
+    savable_profile_kwargs: dict | None = None
 
     if conn_mode == "Connection URL":
         db_url_candidate = st.text_input(
@@ -445,28 +498,63 @@ with st.sidebar:
     elif conn_mode == "File Path" and option == "SQLite":
         sqlite_path = st.text_input(
             "SQLite File Path",
+            value=active_profile.get("sqlite_path", "") if active_profile else "",
             placeholder="path/to/database.db",
+            key=f"sqlite_path_{profile_key}",
         )
+        savable_profile_kwargs = {"db_type": option, "sqlite_path": sqlite_path}
         if sqlite_path.strip():
             try:
                 db_url_candidate = build_db_url(option, sqlite_path=sqlite_path)
             except ValueError as exc:
                 field_error = str(exc)
     else:
+        if active_profile:
+            st.caption("🔒 Passwords are never saved — enter your password to connect.")
         c_host, c_port = st.columns([3, 1])
         with c_host:
-            host = st.text_input("Host", placeholder="localhost")
+            host = st.text_input(
+                "Host",
+                value=active_profile.get("host", "") if active_profile else "",
+                placeholder="localhost",
+                key=f"host_{profile_key}",
+            )
         with c_port:
+            default_port_val = (
+                int(active_profile["port"])
+                if active_profile and active_profile.get("port")
+                else get_default_port(option)
+            )
             port = st.number_input(
                 "Port",
                 min_value=1,
                 max_value=65535,
-                value=get_default_port(option),
+                value=default_port_val,
                 step=1,
+                key=f"port_{profile_key}",
             )
-        username = st.text_input("Username")
-        password = st.text_input("Password", type="password")
-        database = st.text_input("Database Name")
+        username = st.text_input(
+            "Username",
+            value=active_profile.get("username", "") if active_profile else "",
+            key=f"user_{profile_key}",
+        )
+        password = st.text_input(
+            "Password",
+            type="password",
+            key=f"pass_{profile_key}",
+        )
+        database = st.text_input(
+            "Database Name",
+            value=active_profile.get("database", "") if active_profile else "",
+            key=f"db_{profile_key}",
+        )
+        savable_profile_kwargs = {
+            "db_type": option,
+            "host": host,
+            "port": int(port),
+            "username": username,
+            "database": database,
+        }
         if host.strip() and database.strip():
             try:
                 db_url_candidate = build_db_url(
@@ -479,6 +567,25 @@ with st.sidebar:
                 )
             except ValueError as exc:
                 field_error = str(exc)
+
+    if savable_profile_kwargs is not None:
+        with st.popover("💾 Save Profile", use_container_width=True):
+            st.caption("Saves host/port/user/DB locally. Passwords are never stored.")
+            prof_name = st.text_input(
+                "Profile Name",
+                value=active_profile["name"] if active_profile else "",
+                placeholder="e.g., Local Postgres Demo",
+                key=f"save_prof_name_{profile_key}",
+            )
+            if st.button("Save Profile", key=f"save_prof_btn_{profile_key}", type="primary"):
+                try:
+                    st.session_state["connection_profiles"] = save_profile(
+                        prof_name, **savable_profile_kwargs
+                    )
+                    st.toast(f"Saved profile: {prof_name}", icon="💾")
+                    st.rerun()
+                except ValueError as exc:
+                    st.warning(str(exc))
 
     col_connect, col_disconnect = st.columns(2)
     with col_connect:

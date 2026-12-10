@@ -10,9 +10,12 @@ from services.storage import (
     append_history,
     clear_history,
     delete_bookmark,
+    delete_profile,
     load_bookmarks,
     load_history,
+    load_profiles,
     save_bookmark,
+    save_profile,
 )
 
 
@@ -92,6 +95,58 @@ class TestPhase5Hardening(unittest.TestCase):
 
             clear_history(store_path)
             self.assertEqual(load_history(store_path), [])
+
+    def test_persistent_connection_profiles(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store_path = Path(tmp_dir) / "state.json"
+
+            self.assertEqual(load_profiles(store_path), [])
+
+            profiles = save_profile(
+                "Local Postgres Demo",
+                "PostgreSQL",
+                host="localhost",
+                port=5432,
+                username="postgres",
+                database="text_to_sql_demo",
+                path=store_path,
+            )
+            self.assertEqual(len(profiles), 1)
+            self.assertEqual(profiles[0]["host"], "localhost")
+            self.assertNotIn("password", profiles[0])
+
+            # Upsert by case-insensitive name updates existing profile
+            updated = save_profile(
+                "local postgres demo",
+                "PostgreSQL",
+                host="127.0.0.1",
+                port=5433,
+                username="postgres",
+                database="text_to_sql_demo",
+                path=store_path,
+            )
+            self.assertEqual(len(updated), 1)
+            self.assertEqual(updated[0]["host"], "127.0.0.1")
+            self.assertEqual(updated[0]["port"], 5433)
+
+            # SQLite profile
+            with_sqlite = save_profile(
+                "Demo SQLite",
+                "SQLite",
+                sqlite_path="data/demo.db",
+                path=store_path,
+            )
+            self.assertEqual(len(with_sqlite), 2)
+
+            # Validation
+            with self.assertRaises(ValueError):
+                save_profile("", "PostgreSQL", host="localhost", database="db", path=store_path)
+            with self.assertRaises(ValueError):
+                save_profile("Bad", "SQLite", sqlite_path="", path=store_path)
+
+            # Delete
+            remaining = delete_profile(with_sqlite[0]["id"], store_path)
+            self.assertEqual(len(remaining), 1)
 
 
 if __name__ == "__main__":
