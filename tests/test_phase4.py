@@ -5,7 +5,12 @@ import pandas as pd
 from sqlalchemy import create_engine, text
 
 from services.charts import recommend_chart_config
-from services.llm import extract_response_text, extract_usage_metadata
+from services.llm import (
+    estimate_call_cost_usd,
+    extract_response_text,
+    extract_usage_metadata,
+    format_cost_usd,
+)
 from services.schema import extract_schema, generate_er_graphviz, list_db_schemas
 
 
@@ -43,6 +48,28 @@ class TestPhase4Features(unittest.TestCase):
             ]
         )
         self.assertEqual(extract_response_text(fake_response), "SELECT 1;")
+
+    def test_estimate_call_cost_and_formatting(self):
+        usage = {
+            "prompt_tokens": 1000,
+            "output_tokens": 200,
+            "thoughts_tokens": 300,
+            "total_tokens": 1500,
+        }
+        # gemini-2.5-flash: input $0.30/1M, output (+thoughts) $2.50/1M
+        cost_flash = estimate_call_cost_usd("gemini-2.5-flash", usage)
+        expected_flash = (1000 / 1_000_000) * 0.30 + (500 / 1_000_000) * 2.50
+        self.assertAlmostEqual(cost_flash, expected_flash, places=9)
+
+        # Prefixed model name and lite model pricing ($0.10 / $0.40)
+        cost_lite = estimate_call_cost_usd("models/gemini-2.5-flash-lite", usage)
+        expected_lite = (1000 / 1_000_000) * 0.10 + (500 / 1_000_000) * 0.40
+        self.assertAlmostEqual(cost_lite, expected_lite, places=9)
+
+        self.assertEqual(format_cost_usd(0.0), "$0.0000")
+        self.assertEqual(format_cost_usd(0.00001), "<$0.0001")
+        self.assertEqual(format_cost_usd(0.00156), "$0.0016")
+        self.assertEqual(format_cost_usd(0.025), "$0.025")
 
     def test_recommend_chart_config(self):
         # Temporal -> Line

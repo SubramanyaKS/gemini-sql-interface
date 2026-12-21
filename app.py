@@ -19,7 +19,12 @@ from services.connect import (
     save_uploaded_sqlite,
     test_connection,
 )
-from services.llm import gemini_call_detailed, get_config_value
+from services.llm import (
+    estimate_call_cost_usd,
+    format_cost_usd,
+    gemini_call_detailed,
+    get_config_value,
+)
 from services.schema import (
     extract_schema,
     fetch_sample_rows,
@@ -88,7 +93,8 @@ def load_sample_rows(
     return fetch_sample_rows(engine, table_name, limit=limit, schema_name=schema_name)
 
 
-def _record_token_usage(usage: dict[str, int], model_used: str, action: str) -> None:
+def _record_token_usage(usage: dict[str, int], model_used: str, action: str) -> float:
+    cost_usd = estimate_call_cost_usd(model_used, usage)
     totals = st.session_state.setdefault(
         "token_usage",
         {
@@ -97,6 +103,7 @@ def _record_token_usage(usage: dict[str, int], model_used: str, action: str) -> 
             "output_tokens": 0,
             "thoughts_tokens": 0,
             "total_tokens": 0,
+            "estimated_cost_usd": 0.0,
         },
     )
     totals["calls"] += 1
@@ -104,11 +111,28 @@ def _record_token_usage(usage: dict[str, int], model_used: str, action: str) -> 
     totals["output_tokens"] += usage.get("output_tokens", 0)
     totals["thoughts_tokens"] += usage.get("thoughts_tokens", 0)
     totals["total_tokens"] += usage.get("total_tokens", 0)
+    totals["estimated_cost_usd"] = totals.get("estimated_cost_usd", 0.0) + cost_usd
+
     st.session_state["last_call_tokens"] = {
         **usage,
         "model": model_used,
         "action": action,
+        "cost_usd": cost_usd,
     }
+
+    call_log = st.session_state.setdefault("llm_call_log", [])
+    call_log.insert(
+        0,
+        {
+            "Time": datetime.now().strftime("%H:%M:%S"),
+            "Action": action,
+            "Model": model_used,
+            "Tokens": usage.get("total_tokens", 0),
+            "Est. Cost": format_cost_usd(cost_usd),
+        },
+    )
+    st.session_state["llm_call_log"] = call_log[:25]
+    return cost_usd
 
 
 def _format_token_caption(usage: dict) -> str:
@@ -119,6 +143,8 @@ def _format_token_caption(usage: dict) -> str:
     ]
     if usage.get("thoughts_tokens", 0):
         parts.append(f"Thinking: {usage['thoughts_tokens']:,}")
+    if "cost_usd" in usage:
+        parts.append(f"Est. Cost: **{format_cost_usd(usage['cost_usd'])}**")
     if usage.get("model"):
         parts.append(f"Model: `{usage['model']}`")
     return "🪙 Tokens — " + " · ".join(parts)
@@ -138,13 +164,18 @@ def _call_llm(
         temperature=temperature,
     )
     effective_model = fallback_used or model
-    _record_token_usage(usage, effective_model, action)
+    cost_usd = _record_token_usage(usage, effective_model, action)
     if fallback_used:
         st.toast(
             f"Primary model overloaded — used fallback: {fallback_used}",
             icon="⚡",
         )
-    return text_out, {**usage, "model": effective_model, "action": action}
+    return text_out, {
+        **usage,
+        "model": effective_model,
+        "action": action,
+        "cost_usd": cost_usd,
+    }
 
 
 def _reset_query_state() -> None:
@@ -680,21 +711,36 @@ with st.sidebar:
             help="Sends up to 3 sample rows per relevant table to Gemini for better filter accuracy.",
         )
 
-    # Token Usage Panel
+    # Token Usage & Cost Panel
     token_usage = st.session_state.get("token_usage")
-    with st.expander("🪙 Session Token Usage", expanded=bool(token_usage)):
+    call_log = st.session_state.get("llm_call_log", [])
+    with st.expander("🪙 Session Token Usage & Cost", expanded=bool(token_usage)):
         if token_usage:
             t1, t2 = st.columns(2)
             t1.metric("Total Tokens", f"{token_usage['total_tokens']:,}")
             t2.metric("API Calls", token_usage["calls"])
+            st.metric(
+                "Est. Session Cost",
+                format_cost_usd(token_usage.get("estimated_cost_usd", 0.0)),
+            )
             st.caption(
                 f"Input: {token_usage['prompt_tokens']:,} · "
                 f"Output: {token_usage['output_tokens']:,} · "
                 f"Thinking: {token_usage['thoughts_tokens']:,}"
             )
+            if call_log:
+                st.caption("Recent API Calls:")
+                st.dataframe(
+                    pd.DataFrame(call_log),
+                    use_container_width=True,
+                    hide_index=True,
+                    height=160,
+                )
+            st.caption("Estimated USD based on standard per-1M-token rates.")
             if st.button("Reset Token Counter", use_container_width=True):
                 st.session_state.pop("token_usage", None)
                 st.session_state.pop("last_call_tokens", None)
+                st.session_state.pop("llm_call_log", None)
                 st.rerun()
         else:
             st.caption("No Gemini API calls made in this session yet.")

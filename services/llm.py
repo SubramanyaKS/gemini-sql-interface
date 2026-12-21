@@ -9,8 +9,10 @@ import streamlit as st
 from utils.config import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_MAX_TOKENS,
+    DEFAULT_PRICING_PER_MILLION_USD,
     DEFAULT_TEMPERATURE,
     FALLBACK_GEMINI_MODEL,
+    GEMINI_PRICING_PER_MILLION_USD,
 )
 
 load_dotenv()
@@ -66,6 +68,38 @@ def extract_usage_metadata(response: Any) -> dict[str, int]:
         "thoughts_tokens": thoughts_tokens,
         "total_tokens": total_tokens,
     }
+
+
+def estimate_call_cost_usd(model: str, usage: dict[str, int]) -> float:
+    """Estimate USD cost for a Gemini API call using per-1M-token rates.
+
+    Thinking tokens are billed at the output token rate.
+    """
+    normalized = (model or "").strip().lower()
+    if normalized.startswith("models/"):
+        normalized = normalized[len("models/") :]
+
+    rates = GEMINI_PRICING_PER_MILLION_USD.get(
+        normalized, DEFAULT_PRICING_PER_MILLION_USD
+    )
+    prompt_tokens = max(0, int(usage.get("prompt_tokens", 0) or 0))
+    output_tokens = max(0, int(usage.get("output_tokens", 0) or 0))
+    thoughts_tokens = max(0, int(usage.get("thoughts_tokens", 0) or 0))
+
+    input_cost = (prompt_tokens / 1_000_000) * rates["input"]
+    output_cost = ((output_tokens + thoughts_tokens) / 1_000_000) * rates["output"]
+    return input_cost + output_cost
+
+
+def format_cost_usd(cost_usd: float) -> str:
+    """Format a USD cost value cleanly for UI display."""
+    if cost_usd <= 0:
+        return "$0.0000"
+    if cost_usd < 0.0001:
+        return "<$0.0001"
+    if cost_usd < 0.01:
+        return f"${cost_usd:.4f}"
+    return f"${cost_usd:.3f}"
 
 
 def extract_response_text(response: Any) -> str:
