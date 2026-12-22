@@ -67,6 +67,27 @@ def generate_explain_instruction(option: str) -> str:
     )
 
 
+def generate_optimize_instruction(option: str, schema_text: str) -> str:
+    return (
+        f"You are a senior {option} database performance engineer. Analyze the SQL query, "
+        f"its execution plan, and the table schema below.\n\n"
+        f"Schema:\n{schema_text}\n\n"
+        "Provide concise, actionable advice in short bullet points:\n"
+        "1. Key bottlenecks observed in the execution plan (e.g., full table scans, sorts, joins).\n"
+        "2. Recommended indexes (include exact CREATE INDEX statements if helpful).\n"
+        "3. Query rewrite suggestions (only if they meaningfully improve performance).\n"
+        "If the query is already optimal for the schema, say so briefly."
+    )
+
+
+def build_optimize_prompt(sql: str, plan_text: str) -> str:
+    return (
+        f"SQL Query:\n{sql}\n\n"
+        f"Execution Plan:\n{plan_text}\n\n"
+        "Analyze performance and suggest optimizations."
+    )
+
+
 def generate_starter_questions_instruction(option: str, schema_text: str) -> str:
     return (
         f"You are a data analyst helping a user explore a {option} database. "

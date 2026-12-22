@@ -13,7 +13,7 @@ A Streamlit application that converts natural-language questions into SQL using 
 - **Direct SQL Scratchpad** tab for running, explaining, and AI-fixing custom read-only SQL queries
 - **Searchable Schema Explorer & ER Diagram** showing tables, column types, primary keys, foreign keys, on-demand sample row previews, and a visual Graphviz Entity-Relationship diagram (with multi-schema support for PostgreSQL)
 - **Live Token Usage, Estimated Cost & Call Log** per query and across the session (input, output, thinking, total tokens, estimated USD cost, and recent API call table)
-- **SQL Preview, Edit & Explain** with syntax highlighting and plain-English SQL explanations
+- **SQL Preview, Edit, Explain & Performance Advisor** with syntax highlighting, plain-English SQL explanations, and **⚡ Analyze Plan** (`EXPLAIN` / `EXPLAIN QUERY PLAN`) for index and optimization advice
 - **AI Auto-Fix** to automatically repair failed queries using the database error message and schema
 - **Static + DB-Level Read-Only Guardrails & Timeouts** allowing only single `SELECT` / `WITH` queries, plus database-enforced read-only transactions (`SET TRANSACTION READ ONLY` / `PRAGMA query_only = ON`) and configurable query timeouts
 - **Interactive Results Panel** with execution metrics (row count, columns, latency in ms), **CSV / JSON export**, concise **AI summaries**, and **smart-default Altair visualizations** (Bar, Line, Scatter, Area)

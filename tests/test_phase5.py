@@ -5,7 +5,8 @@ import unittest
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 
-from services.connect import execute_readonly_query
+from services.connect import execute_readonly_query, explain_readonly_query
+from services.services import build_optimize_prompt, generate_optimize_instruction
 from services.storage import (
     append_history,
     clear_history,
@@ -147,6 +148,22 @@ class TestPhase5Hardening(unittest.TestCase):
             # Delete
             remaining = delete_profile(with_sqlite[0]["id"], store_path)
             self.assertEqual(len(remaining), 1)
+
+    def test_explain_readonly_query_and_optimizer_prompts(self):
+        plan_text, rows, cols = explain_readonly_query(
+            self.engine, "SELECT id, name FROM items WHERE name = 'a';"
+        )
+        self.assertTrue(len(rows) >= 1)
+        self.assertTrue(len(cols) >= 1)
+        self.assertIn("items", plan_text.lower())
+
+        opt_instruct = generate_optimize_instruction("PostgreSQL", "Table: items")
+        self.assertIn("performance engineer", opt_instruct)
+        self.assertIn("CREATE INDEX", opt_instruct)
+
+        opt_prompt = build_optimize_prompt("SELECT * FROM items", plan_text)
+        self.assertIn("Execution Plan:", opt_prompt)
+        self.assertIn("SELECT * FROM items", opt_prompt)
 
 
 if __name__ == "__main__":

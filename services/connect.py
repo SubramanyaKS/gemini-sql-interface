@@ -96,6 +96,43 @@ def execute_readonly_query(
     return rows, columns, truncated, elapsed_ms
 
 
+def explain_readonly_query(
+    engine: Engine,
+    sql: str,
+    timeout_seconds: float = DEFAULT_QUERY_TIMEOUT_SECONDS,
+) -> tuple[str, list[tuple[Any, ...]], list[str]]:
+    """Run a dialect-appropriate read-only EXPLAIN on a validated SELECT/WITH query.
+
+    Returns:
+        (formatted_plan_text, rows, columns)
+    """
+    clean_sql = sql.strip().rstrip(";").strip()
+    dialect = engine.dialect.name.lower()
+
+    if dialect == "sqlite":
+        explain_sql = f"EXPLAIN QUERY PLAN {clean_sql}"
+    elif dialect == "postgresql":
+        explain_sql = f"EXPLAIN (FORMAT TEXT) {clean_sql}"
+    else:
+        explain_sql = f"EXPLAIN {clean_sql}"
+
+    rows, columns, _, _ = execute_readonly_query(
+        engine,
+        explain_sql,
+        max_rows=200,
+        timeout_seconds=timeout_seconds,
+    )
+
+    if len(columns) == 1:
+        plan_text = "\n".join(str(r[0]) for r in rows)
+    else:
+        header = " | ".join(str(c) for c in columns)
+        body = "\n".join(" | ".join(str(v) for v in r) for r in rows)
+        plan_text = f"{header}\n{body}" if body else header
+
+    return plan_text, rows, columns
+
+
 def get_placeholder(option: str) -> str:
     if option == "MySQL":
         return "mysql+pymysql://username:password@host:port/dbname"

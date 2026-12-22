@@ -13,6 +13,7 @@ from services.charts import (
 from services.connect import (
     build_db_url,
     execute_readonly_query,
+    explain_readonly_query,
     get_default_port,
     get_engine,
     get_placeholder,
@@ -35,10 +36,12 @@ from services.schema import (
 )
 from services.services import (
     build_fix_prompt,
+    build_optimize_prompt,
     format_result_for_summary,
     generate_explain_instruction,
     generate_fix_instruction,
     generate_instruction,
+    generate_optimize_instruction,
     generate_starter_questions_instruction,
     get_relevant_tables,
     parse_starter_questions,
@@ -183,6 +186,7 @@ def _reset_query_state() -> None:
         "generated_sql",
         "last_sql_tokens",
         "sql_explanation",
+        "sql_plan_analysis",
         "last_result",
         "last_error",
         "last_failed_sql",
@@ -191,6 +195,7 @@ def _reset_query_state() -> None:
         "scratchpad_error",
         "scratchpad_failed_sql",
         "scratchpad_explanation",
+        "scratchpad_plan_analysis",
     ):
         st.session_state.pop(key, None)
 
@@ -315,6 +320,52 @@ def _execute_readonly_query(
         "sql": validated_sql,
         "result_id": f"{time.time_ns()}",
     }
+
+
+def _analyze_sql_plan(
+    connected_url: str,
+    connected_type: str,
+    validated_sql: str,
+    result_schema: dict,
+    selected_model: str,
+    timeout_seconds: int,
+    schema_name: str | None = None,
+) -> dict:
+    engine = get_engine(connected_url)
+    plan_text, plan_rows, plan_cols = explain_readonly_query(
+        engine, validated_sql, timeout_seconds=timeout_seconds
+    )
+    relevant_tables = get_relevant_tables(validated_sql, result_schema)
+    schema_text = generate_schema_prompt(
+        relevant_tables, result_schema, schema_name=schema_name
+    )
+    opt_instruct = generate_optimize_instruction(connected_type, schema_text)
+    opt_prompt = build_optimize_prompt(validated_sql, plan_text)
+    advice, tokens = _call_llm(
+        opt_prompt,
+        opt_instruct,
+        model=selected_model,
+        temperature=0.2,
+        action="Analyze Plan",
+    )
+    return {
+        "advice": advice,
+        "plan_text": plan_text,
+        "plan_df": pd.DataFrame(plan_rows, columns=plan_cols) if plan_rows else None,
+        "tokens": tokens,
+    }
+
+
+def _render_plan_analysis(analysis: dict) -> None:
+    with st.expander("⚡ SQL Performance Advisor", expanded=True):
+        st.markdown(analysis["advice"])
+        if analysis.get("tokens"):
+            st.caption(_format_token_caption(analysis["tokens"]))
+        st.markdown("**Database Execution Plan:**")
+        if analysis.get("plan_df") is not None and len(analysis["plan_df"].columns) > 1:
+            st.dataframe(analysis["plan_df"], use_container_width=True, hide_index=True)
+        else:
+            st.code(analysis["plan_text"], language="text")
 
 
 def _render_results_panel(result_data: dict, key_prefix: str) -> None:
@@ -952,7 +1003,7 @@ with tab_workspace:
         else:
             active_sql = st.session_state["generated_sql"]
 
-        act_col1, act_col2, act_col3, _ = st.columns([1.2, 1.2, 1.2, 3])
+        act_col1, act_col2, act_col3, act_col4, _ = st.columns([1.2, 1.2, 1.3, 1.2, 2.1])
         with act_col1:
             execute_clicked = st.button(
                 "▶️ Execute SQL", type="primary", use_container_width=True
@@ -960,6 +1011,8 @@ with tab_workspace:
         with act_col2:
             explain_clicked = st.button("💡 Explain SQL", use_container_width=True)
         with act_col3:
+            analyze_clicked = st.button("⚡ Analyze Plan", use_container_width=True)
+        with act_col4:
             with st.popover("⭐ Bookmark", use_container_width=True):
                 bm_name = st.text_input(
                     "Bookmark Name",
@@ -995,6 +1048,28 @@ with tab_workspace:
 
         if "sql_explanation" in st.session_state:
             st.info(st.session_state["sql_explanation"])
+
+        if analyze_clicked:
+            is_valid, validated_or_err = validate_readonly_sql(active_sql)
+            if not is_valid:
+                st.error(f"Query blocked by safety check: {validated_or_err}")
+            else:
+                with st.spinner("Running EXPLAIN and analyzing query plan..."):
+                    try:
+                        st.session_state["sql_plan_analysis"] = _analyze_sql_plan(
+                            connected_url,
+                            connected_type,
+                            validated_or_err,
+                            result_schema,
+                            selected_model,
+                            query_timeout,
+                            schema_name=active_schema,
+                        )
+                    except Exception as exc:
+                        st.error(f"Could not analyze query plan: {exc}")
+
+        if "sql_plan_analysis" in st.session_state:
+            _render_plan_analysis(st.session_state["sql_plan_analysis"])
 
         if execute_clicked:
             is_valid, validated_or_err = validate_readonly_sql(active_sql)
@@ -1097,7 +1172,7 @@ with tab_scratchpad:
         key="scratch_editor_input",
     )
 
-    sc1, sc2, sc3, _ = st.columns([1.2, 1.2, 1.2, 3])
+    sc1, sc2, sc3, sc4, _ = st.columns([1.2, 1.2, 1.3, 1.2, 2.1])
     with sc1:
         run_scratch = st.button(
             "▶️ Run Query",
@@ -1110,6 +1185,10 @@ with tab_scratchpad:
             "💡 Explain SQL", key="explain_scratch_btn", use_container_width=True
         )
     with sc3:
+        analyze_scratch = st.button(
+            "⚡ Analyze Plan", key="analyze_scratch_btn", use_container_width=True
+        )
+    with sc4:
         with st.popover("⭐ Bookmark", use_container_width=True):
             sc_bm_name = st.text_input(
                 "Bookmark Name",
@@ -1148,6 +1227,28 @@ with tab_scratchpad:
 
     if "scratchpad_explanation" in st.session_state:
         st.info(st.session_state["scratchpad_explanation"])
+
+    if analyze_scratch:
+        is_valid, validated_or_err = validate_readonly_sql(scratch_sql)
+        if not is_valid:
+            st.error(f"Query blocked by safety check: {validated_or_err}")
+        else:
+            with st.spinner("Running EXPLAIN and analyzing query plan..."):
+                try:
+                    st.session_state["scratchpad_plan_analysis"] = _analyze_sql_plan(
+                        connected_url,
+                        connected_type,
+                        validated_or_err,
+                        result_schema,
+                        selected_model,
+                        query_timeout,
+                        schema_name=active_schema,
+                    )
+                except Exception as exc:
+                    st.error(f"Could not analyze query plan: {exc}")
+
+    if "scratchpad_plan_analysis" in st.session_state:
+        _render_plan_analysis(st.session_state["scratchpad_plan_analysis"])
 
     if run_scratch:
         is_valid, validated_or_err = validate_readonly_sql(scratch_sql)
