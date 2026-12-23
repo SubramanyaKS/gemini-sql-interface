@@ -16,7 +16,7 @@ A Streamlit application that converts natural-language questions into SQL using 
 - **SQL Preview, Edit, Explain & Performance Advisor** with syntax highlighting, plain-English SQL explanations, and **⚡ Analyze Plan** (`EXPLAIN` / `EXPLAIN QUERY PLAN`) for index and optimization advice
 - **AI Auto-Fix** to automatically repair failed queries using the database error message and schema
 - **Static + DB-Level Read-Only Guardrails & Timeouts** allowing only single `SELECT` / `WITH` queries, plus database-enforced read-only transactions (`SET TRANSACTION READ ONLY` / `PRAGMA query_only = ON`) and configurable query timeouts
-- **Interactive Results Panel** with execution metrics (row count, columns, latency in ms), **CSV / JSON export**, concise **AI summaries**, and **smart-default Altair visualizations** (Bar, Line, Scatter, Area)
+- **Interactive Results Panel** with execution metrics (row count, columns, latency in ms), **CSV / JSON / Markdown Report (.md) export**, concise **AI summaries**, and **smart-default Altair visualizations** (Bar, Line, Scatter, Area)
 - **Persistent Bookmarks & Query History** saved locally (`.local_data/state.json`) so starred queries and history survive refreshes and restarts, plus sidebar controls for Gemini model, temperature, timeout, max rows, and opt-in sample rows in prompts
 - **Docker & GitHub Actions CI** ready for containerized deployment and automated testing on every push/PR
 

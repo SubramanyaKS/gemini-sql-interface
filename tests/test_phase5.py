@@ -2,11 +2,16 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import pandas as pd
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 
 from services.connect import execute_readonly_query, explain_readonly_query
-from services.services import build_optimize_prompt, generate_optimize_instruction
+from services.services import (
+    build_markdown_report,
+    build_optimize_prompt,
+    generate_optimize_instruction,
+)
 from services.storage import (
     append_history,
     clear_history,
@@ -164,6 +169,38 @@ class TestPhase5Hardening(unittest.TestCase):
         opt_prompt = build_optimize_prompt("SELECT * FROM items", plan_text)
         self.assertIn("Execution Plan:", opt_prompt)
         self.assertIn("SELECT * FROM items", opt_prompt)
+
+    def test_build_markdown_report(self):
+        df = pd.DataFrame(
+            {
+                "category": ["Books | Sci-Fi", "Games", "Music"],
+                "revenue": [120.5, 300.0, 45.0],
+            }
+        )
+        md = build_markdown_report(
+            question="Revenue by category",
+            sql="SELECT category, revenue FROM sales",
+            db_type="PostgreSQL",
+            df=df,
+            summary="Games led with $300.",
+            elapsed_ms=12.34,
+            max_preview_rows=2,
+        )
+        self.assertIn("# Text-to-SQL Query Report", md)
+        self.assertIn("Revenue by category", md)
+        self.assertIn("```sql\nSELECT category, revenue FROM sales\n```", md)
+        self.assertIn("Books \\| Sci-Fi", md)
+        self.assertIn("_Showing first 2 of 3 rows._", md)
+
+        empty_md = build_markdown_report(
+            question="Empty test",
+            sql="SELECT * FROM items WHERE 1=0",
+            db_type="SQLite",
+            df=pd.DataFrame(columns=["id", "name"]),
+            summary="No rows.",
+            elapsed_ms=1.0,
+        )
+        self.assertIn("_Query returned 0 rows._", empty_md)
 
 
 if __name__ == "__main__":

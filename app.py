@@ -36,6 +36,7 @@ from services.schema import (
 )
 from services.services import (
     build_fix_prompt,
+    build_markdown_report,
     build_optimize_prompt,
     format_result_for_summary,
     generate_explain_instruction,
@@ -272,6 +273,7 @@ def _execute_readonly_query(
     max_rows: int,
     selected_model: str,
     timeout_seconds: int = DEFAULT_QUERY_TIMEOUT_SECONDS,
+    question: str = "",
 ) -> dict:
     engine = get_engine(connected_url)
     rows, columns, truncated, elapsed_ms = execute_readonly_query(
@@ -318,6 +320,8 @@ def _execute_readonly_query(
         "max_rows": max_rows,
         "elapsed_ms": elapsed_ms,
         "sql": validated_sql,
+        "question": question,
+        "db_type": connected_type,
         "result_id": f"{time.time_ns()}",
     }
 
@@ -390,8 +394,16 @@ def _render_results_panel(result_data: dict, key_prefix: str) -> None:
 
     with res_tab_table:
         st.dataframe(df, use_container_width=True)
+        report_md = build_markdown_report(
+            question=result_data.get("question", ""),
+            sql=result_data.get("sql", ""),
+            db_type=result_data.get("db_type", ""),
+            df=df,
+            summary=result_data.get("summary", ""),
+            elapsed_ms=result_data.get("elapsed_ms", 0.0),
+        )
         if not df.empty:
-            dl1, dl2, _ = st.columns([1.2, 1.2, 4])
+            dl1, dl2, dl3, _ = st.columns([1.2, 1.2, 1.4, 2.6])
             with dl1:
                 st.download_button(
                     "⬇️ Download CSV",
@@ -410,6 +422,23 @@ def _render_results_panel(result_data: dict, key_prefix: str) -> None:
                     key=f"{key_prefix}_dl_json_{res_id}",
                     use_container_width=True,
                 )
+            with dl3:
+                st.download_button(
+                    "⬇️ Export Report (.md)",
+                    data=report_md.encode("utf-8"),
+                    file_name="query_report.md",
+                    mime="text/markdown",
+                    key=f"{key_prefix}_dl_md_{res_id}",
+                    use_container_width=True,
+                )
+        else:
+            st.download_button(
+                "⬇️ Export Report (.md)",
+                data=report_md.encode("utf-8"),
+                file_name="query_report.md",
+                mime="text/markdown",
+                key=f"{key_prefix}_dl_md_empty_{res_id}",
+            )
 
     with res_tab_summary:
         st.markdown(result_data["summary"])
@@ -1085,6 +1114,7 @@ with tab_workspace:
                             max_rows,
                             selected_model,
                             timeout_seconds=query_timeout,
+                            question=st.session_state.get("current_question", ""),
                         )
                         st.session_state["generated_sql"] = validated_or_err
                         st.session_state["last_result"] = res_data
@@ -1263,6 +1293,8 @@ with tab_scratchpad:
                         validated_or_err,
                         max_rows,
                         selected_model,
+                        timeout_seconds=query_timeout,
+                        question="Direct SQL Scratchpad query",
                     )
                     st.session_state["scratchpad_sql"] = validated_or_err
                     st.session_state["scratchpad_result"] = res_data

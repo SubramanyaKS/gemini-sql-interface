@@ -1,3 +1,4 @@
+from datetime import datetime
 import json
 import re
 from typing import Any
@@ -174,4 +175,66 @@ def format_result_for_summary(
     ]
     for row in sample_rows:
         lines.append(str(tuple(row)))
+    return "\n".join(lines)
+
+
+def _escape_md_cell(value: Any) -> str:
+    return str(value).replace("|", "\\|").replace("\r\n", " ").replace("\n", " ")
+
+
+def build_markdown_report(
+    question: str,
+    sql: str,
+    db_type: str,
+    df: Any,
+    summary: str,
+    elapsed_ms: float,
+    max_preview_rows: int = 25,
+) -> str:
+    """Build a shareable Markdown report bundling question, SQL, summary, and results."""
+    generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    row_count = len(df)
+    columns = [str(c) for c in getattr(df, "columns", [])]
+
+    lines = [
+        "# Text-to-SQL Query Report",
+        "",
+        f"- **Generated:** {generated_at}",
+        f"- **Database:** {db_type or 'SQL'}",
+        f"- **Rows Returned:** {row_count}",
+        f"- **Columns:** {len(columns)}",
+        f"- **Execution Time:** {elapsed_ms:.1f} ms",
+        "",
+    ]
+
+    if question and question.strip():
+        lines.extend(["## Question", "", question.strip(), ""])
+
+    lines.extend(["## SQL Query", "", "```sql", sql.strip(), "```", ""])
+
+    if summary and summary.strip():
+        lines.extend(["## AI Summary", "", summary.strip(), ""])
+
+    lines.append("## Results")
+    lines.append("")
+
+    if row_count == 0 or not columns:
+        lines.append("_Query returned 0 rows._")
+    else:
+        preview_df = df.head(max_preview_rows)
+        header = "| " + " | ".join(_escape_md_cell(c) for c in columns) + " |"
+        divider = "| " + " | ".join("---" for _ in columns) + " |"
+        lines.append(header)
+        lines.append(divider)
+        for row in preview_df.itertuples(index=False, name=None):
+            lines.append(
+                "| " + " | ".join(_escape_md_cell(v) for v in row) + " |"
+            )
+        if row_count > max_preview_rows:
+            lines.append("")
+            lines.append(
+                f"_Showing first {max_preview_rows} of {row_count} rows._"
+            )
+
+    lines.append("")
     return "\n".join(lines)
