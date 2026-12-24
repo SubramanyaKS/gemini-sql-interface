@@ -26,27 +26,34 @@ A Streamlit application that converts natural-language questions into SQL using 
 
 ```text
 text-to-sql/
-├── app.py                      # Streamlit wide-layout UI (Workspace, Schema Explorer, History)
+├── app.py                      # Slim Streamlit entry point and tab orchestration
+├── ui/
+│   ├── helpers.py              # Cached loaders, token/cost tracking, execution & shared result panels
+│   ├── sidebar.py              # DB connection, saved profiles, settings, token usage, bookmarks & history
+│   ├── workspace.py            # Natural-language query workspace tab
+│   ├── scratchpad.py           # Direct read-only SQL scratchpad tab
+│   └── schema_explorer.py      # Searchable schema table, sample preview & Graphviz ER diagram tab
 ├── services/
-│   ├── charts.py               # Altair chart builder and column auto-detection
-│   ├── connect.py              # Cached SQLAlchemy engine creation, URL builder & connection testing
-│   ├── llm.py                  # Lazy Gemini client with secrets/env fallback & runtime overrides
-│   ├── schema.py               # Cross-DB schema inspection, sample row preview & DataFrame flattener
-│   ├── services.py             # Prompts (SQL, follow-up, explain, auto-fix), table matching & summaries
+│   ├── charts.py               # Altair chart builder and smart column/type auto-detection
+│   ├── connect.py              # Cached SQLAlchemy engine, URL builder, DB-level read-only & EXPLAIN
+│   ├── llm.py                  # Lazy Gemini client, 503/504 fallback, token & cost tracking
+│   ├── schema.py               # Cross-DB schema inspection, multi-schema, samples & ER DOT generator
+│   ├── services.py             # Prompts (SQL, follow-up, explain, optimize, fix), Markdown reports
 │   ├── sql_validator.py        # Static read-only SQL validator & markdown fence cleaner
-│   └── storage.py              # Persistent local JSON storage for bookmarks and query history
+│   └── storage.py              # Persistent local JSON storage for profiles, bookmarks & history
 ├── utils/
-│   ├── config.py               # Supported databases and default limits/model settings
+│   ├── config.py               # Supported databases, pricing table, and default limits/model settings
 │   └── constant.py             # UI labels and dynamic status messages
 ├── tests/
 │   ├── test_phase1.py          # Unit tests for SQL validation, schema inspection, and table matching
 │   ├── test_phase2.py          # Unit tests for URL builder, schema search, prompts, and charts
 │   ├── test_phase3.py          # Unit tests for model fallback, starter questions, and SQLite upload
-│   ├── test_phase4.py          # Unit tests for token tracking, ER diagrams, and smart chart defaults
-│   └── test_phase5.py          # Unit tests for DB-level read-only, timeouts, and persistent storage
+│   ├── test_phase4.py          # Unit tests for token/cost tracking, ER diagrams, and smart chart defaults
+│   └── test_phase5.py          # Unit tests for DB-level read-only, timeouts, EXPLAIN, profiles & reports
 ├── .github/workflows/ci.yml    # GitHub Actions CI workflow
 ├── Dockerfile                  # Container build for production deployment
 ├── .dockerignore
+├── LICENSE                     # MIT License
 ├── sample_db_postgres.sql      # Sample PostgreSQL e-commerce database script
 ├── .streamlit/secrets.toml     # Local secrets (not committed)
 ├── requirements.txt            # Pinned Python dependencies
@@ -172,5 +179,5 @@ python -m unittest discover -s tests -v
 
 ## License & acknowledgements
 
-- Provided as-is for demonstration and internal tooling. Add a `LICENSE` file appropriate for your project.
+- Licensed under the [MIT License](LICENSE).
 - Acknowledgements: Google Gemini API, Streamlit, SQLAlchemy, Altair.

@@ -16,6 +16,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py .
 COPY services/ ./services/
+COPY ui/ ./ui/
 COPY utils/ ./utils/
 
 EXPOSE 8501
