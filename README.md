@@ -50,9 +50,15 @@ text-to-sql/
 │   ├── test_phase3.py          # Unit tests for model fallback, starter questions, and SQLite upload
 │   ├── test_phase4.py          # Unit tests for token/cost tracking, ER diagrams, and smart chart defaults
 │   └── test_phase5.py          # Unit tests for DB-level read-only, timeouts, EXPLAIN, profiles & reports
-├── .github/workflows/ci.yml    # GitHub Actions CI workflow
+├── .github/
+│   ├── ISSUE_TEMPLATE/         # Bug report & feature request templates
+│   ├── PULL_REQUEST_TEMPLATE.md
+│   └── workflows/ci.yml        # GitHub Actions CI workflow
 ├── Dockerfile                  # Container build for production deployment
 ├── .dockerignore
+├── CODE_OF_CONDUCT.md          # Community guidelines (Contributor Covenant v2.1)
+├── CONTRIBUTING.md             # Local setup, architecture, and PR guide
+├── SECURITY.md                 # Vulnerability reporting and security architecture
 ├── LICENSE                     # MIT License
 ├── sample_db_postgres.sql      # Sample PostgreSQL e-commerce database script
 ├── .streamlit/secrets.toml     # Local secrets (not committed)
@@ -64,11 +70,12 @@ text-to-sql/
 
 ## Architecture overview
 
-1. **UI (`app.py`):** Wide-layout Streamlit interface with sidebar connection/model controls, query history, a **Query Workspace** tab (generate, edit, explain, execute, auto-fix, export, visualize), and a **Schema Explorer** tab.
-2. **Database & Schema Layer (`services/connect.py`, `services/schema.py`):** Caches SQLAlchemy engines via `@st.cache_resource`, constructs URLs safely with `URL.create()`, and inspects tables, column types, primary keys, foreign keys, and optional sample rows across PostgreSQL, MySQL, and SQLite.
-3. **LLM Layer (`services/llm.py`, `services/services.py`):** Selects relevant tables (including FK-linked tables) and calls Gemini for SQL generation, follow-ups, SQL explanation, error auto-fixing, and bounded result summarization.
+1. **UI (`app.py`, `ui/`):** Modular wide-layout Streamlit interface with sidebar connection/profile/model controls, token & cost tracking, bookmarks, history, **Query Workspace**, **SQL Scratchpad**, and **Schema Explorer** (including ER diagrams).
+2. **Database & Schema Layer (`services/connect.py`, `services/schema.py`):** Caches SQLAlchemy engines via `@st.cache_resource`, constructs URLs safely with `URL.create()`, enforces DB-level read-only transactions + query timeouts, runs `EXPLAIN`, and inspects tables, column types, primary keys, foreign keys, multi-schema Postgres, and sample rows.
+3. **LLM Layer (`services/llm.py`, `services/services.py`):** Selects relevant tables (including FK-linked tables) and calls Gemini (with automatic `503`/`504` fallback and token/cost tracking) for SQL generation, starter questions, follow-ups, explanations, performance advice, error auto-fixing, summaries, and Markdown reports.
 4. **SQL Safety Layer (`services/sql_validator.py`):** Lexes and validates queries prior to execution to enforce single-statement, read-only `SELECT`/`WITH` execution.
-5. **Visualization Layer (`services/charts.py`):** Builds interactive Altair charts directly from query result DataFrames.
+5. **Visualization Layer (`services/charts.py`):** Auto-recommends chart types/axes and builds interactive Altair charts directly from query result DataFrames.
+6. **Persistence Layer (`services/storage.py`):** Atomically stores saved connection profiles (without passwords), bookmarks, and query history locally in `.local_data/state.json`.
 
 ---
 
@@ -160,12 +167,22 @@ python -m unittest discover -s tests -v
 
 ## Security & operational notes
 
-- Never commit `.streamlit/secrets.toml`, `.env`, or database credentials.
-- Static SQL validation blocks destructive statements and multi-statement queries, but in production you should also:
+See [SECURITY.md](SECURITY.md) for the full security policy and private vulnerability reporting instructions.
+
+- Never commit `.streamlit/secrets.toml`, `.env`, `.local_data/`, or database credentials.
+- Static SQL validation + DB-level read-only transactions and timeouts protect against destructive or runaway queries, but in production you should also:
   - Connect using a **read-only database user/role**
   - Enforce server-side statement timeouts
   - Keep *"Include sample rows in prompt"* off when querying sensitive PII
   - Monitor and audit executed queries
+
+---
+
+## Contributing & Community
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, coding guidelines, and pull request steps.
+- Please follow our [Code of Conduct](CODE_OF_CONDUCT.md).
+- Report bugs or suggest features using the GitHub issue templates under `.github/ISSUE_TEMPLATE/`.
 
 ---
 
